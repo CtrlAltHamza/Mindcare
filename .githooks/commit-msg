@@ -1,0 +1,2 @@
+#!/bin/sh
+python scripts/check_commit_msg.py "$1" || python3 scripts/check_commit_msg.py "$1"

@@ -1,0 +1,9 @@
+services:
+  backend:
+    build: .
+    ports: ["5000:5000"]
+    env_file: [backend/.env]
+    volumes:
+      - ./data/uploads:/data/uploads      # uploads + registry.json persist here
+      - ./models:/models                  # put trained weights here (git-ignored)
+    restart: unless-stopped

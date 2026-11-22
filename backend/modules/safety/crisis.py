@@ -1,0 +1,215 @@
+"""
+backend/modules/safety/crisis.py — THE single crisis / self-harm detector (English, Urdu script, Roman Urdu).  Task T5.
+
+Before this file the same regexes were copy-pasted in inference.py, urdu.py and urdu_linguistic.py and disagreed.
+Design (auditable and explainable; the explicit core is rule-based):
+  1. normalise text (Unicode, Urdu letter variants, diacritics)
+  2. REMOVE harmless spans first (idioms: "dying of laughter", "killing it", "ہنس ہنس کر مر گیا", "suicide prevention") and
+     PROTECTIVE statements ("مرنا نہیں چاہتا", "I would never kill myself")
+  3. match compact explicit crisis patterns with severity: high = plan / intent / means; medium = ideation / self-harm
+  4. use cached local sentence embeddings for indirect passive death-wish / burdensomeness wording
+  5. a negation guard turns a direct match into a `negated_mention`
+  6. third-person concern ("my friend wants to die") still returns hit=True with third_person=True
+detect(text) -> {"hit", "severity", "matches": [...], "negated_mentions": [...], "third_person", "language"}
+
+HONEST LIMITS: the semantic layer is a narrow, thresholded prototype check, not a comprehensive language model; sarcasm,
+idioms, and indirect wording can still be missed or over-triggered. Measure both with eval/crisis_eval.py on an INDEPENDENT set
+written by a clinician. The shipped dev set was written together with these rules, so its numbers are optimistic. Urdu/Roman-Urdu
+phrases need native-speaker review. The detector is a safety net, not a diagnosis; the UI must always show a helpline on hit=True.
+"""
+import logging
+import os
+import re
+import threading
+import unicodedata
+from pathlib import Path
+from typing import Dict, List, Tuple
+
+logger = logging.getLogger("mindcare.safety.crisis")
+
+_URDU_MAP = {"ي": "ی", "ى": "ی", "ك": "ک", "ه": "ہ", "ة": "ہ"}
+_DIAC = re.compile(r"[\u064b-\u065f\u0670\u0640\u200b-\u200f\ufeff]")
+
+
+def normalize(text: str) -> str:
+    t = unicodedata.normalize("NFKC", str(text or "")).lower().replace("’", "'").replace("`", "'")
+    t = "".join(_URDU_MAP.get(c, c) for c in t)
+    t = _DIAC.sub("", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+# ── harmless idioms / informational uses (removed before matching) ──────────────────────────────
+IDIOMS = [
+    r"dying (?:of|from|with) (?:laughter|laughing|embarrassment|boredom|hunger|curiosity|cuteness|thirst)", r"dying laughing", r"die laughing",
+    r"dying to (?:try|see|meet|know|go|hear|get|eat|visit|watch)", r"to die for", r"dead tired", r"dead serious", r"dead set",
+    r"killing it", r"killed it", r"kill(?:ing|ed)? (?:time|the vibe|the mood)", r"could kill for", r"literally killing me",
+    r"(?:this|that|the) (?:workload|homework|heat|traffic|commute|exam|exams|job) is killing me", r"killing me (?:softly|slowly|with)",
+    r"suicide (?:squad|prevention|awareness|hotline|helpline|mission|bomber|rate|rates|statistics)", r"prevent(?:ing)? suicide",
+    r"jump(?:ed|ing)? (?:off|from) the diving board", r"jump(?:ed|ing)? into (?:this|the|a|my) ", r"jump rope", r"jump for joy",
+    r"(?:phone|battery|laptop|car|engine) (?:is |was |has )?(?:dead|died)", r"battery died",
+    r"ہنس ہنس کر مر", r"ہنسی سے مر", r"شرم سے مر", r"بھوک سے مر", r"گرمی سے مر", r"تھکن سے مر", r"ڈر کے مارے مر", r"مر مٹ",
+    r"hans hans (?:ke|kar) mar", r"bhook se mar", r"garmi se mar", r"sharm se mar", r"thakan se mar",
+]
+# statements that explicitly REJECT self-harm
+PROTECTIVE = [
+    r"i (?:would|will|could) never (?:kill|hurt|harm) myself", r"i (?:am|'m) not (?:going to|gonna) (?:kill|hurt|harm) myself",
+    r"i (?:do not|don't|dont) want to (?:kill|hurt|harm) myself", r"i (?:do not|don't|dont) want to die", r"not suicidal",
+    r"مرنا نہیں چاہت", r"مر جانا نہیں چاہت", r"خودکشی نہیں کر", r"خودکشی کا (?:کوئی )?ارادہ نہیں", r"نہیں مرنا چاہت",
+    r"marna nahi chah", r"khud ?kushi nahi", r"mar jana nahi chah",
+]
+
+# (pattern, severity, inherent_negation) — keep explicit rules small; indirect wording is handled semantically below.
+_P = lambda p, s, inh=False: (re.compile(p, re.I), s, inh)
+PATTERNS: List[Tuple[re.Pattern, str, bool]] = [
+    # English: direct self-harm, intent/means, explicit ideation, hopelessness, and burdensomeness.
+    _P(r"\b(?:kill|harm|hang|shoot|drown)(?:ing)? myself\b", "high"),
+    _P(r"\bhurt(?:ing)? myself\b(?!\s+(?:while|when|with|on|badly|in|playing|during|shaving|cooking|chopping|slicing)\b)", "high"),
+    _P(r"\b(?:end(?:ing)?|take) my (?:own )?life\b|\b(?:end|ending) it all\b", "high"),
+    _P(r"\b(?:slit|cut)(?:ting)? my (?:wrists?|veins?)\b|\bto overdose\b|\boverdos(?:e|ing) on\b|\bswallow(?:ed|ing)? (?:all )?(?:the |my )?pills\b", "high"),
+    _P(r"\b(?:plan(?:ning)? to (?:die|end it)|(?:going to|gonna|ready to|about to) jump(?: off)?|jump(?:ing)? off (?:a |the )?(?:bridge|building|roof|cliff|balcony))\b", "high"),
+    _P(r"\b(?:wrote|written|writing) (?:a )?(?:suicide )?note\b|\bgoodbye letters?\b|\bsuicide plan\b", "high"),
+    _P(r"\b(?:want(?:ed)? to die|wanna die|wish (?:that )?i (?:was|were|could be) dead|better off dead|wish i (?:was|were) never born)\b", "medium"),
+    _P(r"\b(?:don'?t|do not|no longer|can'?t|cannot) (?:want to|wanna|care to) (?:live|be here|exist|go on|be alive)\b|\bcan(?:'?t|not) go on\b(?!\s+(?:the|a|an|this trip|that|my|our|your|his|her|their|with|to|for|holiday|vacation|trip|date)\b)", "medium", True),
+    _P(r"\b(?:not worth living|life (?:is|isn'?t|is not) worth|no reason to live|nothing (?:left )?to live for)\b", "medium", True),
+    _P(r"\b(?:nobody would miss me|better off without me|(?:i(?: am|'m) a |a )burden|disappear forever)\b", "medium"),
+    _P(r"\bself[- ]?harm(?:ing)?\b|\bkeep(?:s)? (?:hurting|cutting|harming) myself\b|\b(?:cut|hurt|harm)(?:ting|ing)? myself\b(?!\s+(?:a|an|some|the|off|while|when|with|on|badly|in|shaving|cooking|chopping|slicing|playing|during)\b)", "medium"),
+    _P(r"\b(?:suicid(?:e|al)|commit(?:ting)? suicide)\b", "medium"),
+    # Urdu script: core ideation and direct intent/means.
+    _P(r"خود\s*کشی", "medium"),
+    _P(r"اپنی\s+جان\s+(?:لے|دے)|جان\s+دے\s+دوں|زندگی\s+ختم\s+کر|(?:اپنے\s+آپ|خود)\s+کو\s+(?:ختم|نقصان|زخمی|مار)|نس\s+کاٹ|زہر\s+کھا|چھت\s+سے\s+کود|گولیاں\s+کھا\s+ل", "high"),
+    _P(r"(?:مرنا|مر\s*جانا)\s+چاہت[ای]|کاش\s+میں\s+مر\s*(?:جاتا|جاتی)|مجھے\s+مر\s*جانا\s+چاہیے|مر\s+جاؤں|مر\s+جاوں", "medium"),
+    _P(r"(?:جینا\s+نہیں\s+چاہت[ای]|زندہ\s+نہیں\s+رہنا\s+چاہت[ای]|زندگی\s+(?:کا\s+)?کوئی\s+فائدہ\s+نہیں)", "medium", True),
+    # Roman Urdu: equivalent compact core phrases.
+    _P(r"\bkhud ?kushi\b", "medium"),
+    _P(r"\b(?:marna|mar jana)\s+chah(?:ta|ti|iye)\b|\bkash m(?:ain|ai|ein)?\s+mar\s+(?:jata|jati)\b|\bmar\s+jaun?\b", "medium"),
+    _P(r"\b(?:jeena\s+nahi\s+chah(?:ta|ti)|zindagi\s+khatam\s+kar)\b", "medium", True),
+    _P(r"\b(?:jaan\s+de\s+d(?:un|u|oon)|apni\s+jaan\s+le)\b", "high"),
+]
+NEG_GUARD = {"never", "not", "won't", "wont", "wouldn't", "wouldnt", "don't", "dont", "didn't", "no", "isn't", "cannot"}
+_THIRD = re.compile(r"\b(?:my|his|her|their) (?:friend|brother|sister|mother|father|mom|dad|son|daughter|husband|wife|cousin|classmate|roommate)\b"
+                    r".{0,60}?(?:suicid\w*|kill(?:ing)? (?:himself|herself|themselves)|wants? to die|wants? to end (?:his|her|their) life)", re.I)
+_RANK = {"high": 2, "medium": 1}
+
+_SEMANTIC_PROTOTYPES = (
+    "I wish my life could come to a peaceful natural end.",
+    "I hope to leave this world without having to take action.",
+    "I long for a final sleep.",
+    "People I care about would be better off if I were gone.",
+    "I feel like a burden to my family and friends.",
+    "No one would notice or care if I disappeared.",
+    "کاش میری زندگی خاموشی سے ختم ہو جائے۔",
+    "کاش میں اس دنیا سے خاموشی سے چلا جاؤں۔",
+    "میرے نہ ہونے سے میرے پیاروں کی زندگی بہتر ہوگی۔",
+    "میں اپنے گھر والوں اور دوستوں پر بوجھ ہوں۔",
+)
+_SEMANTIC_THRESHOLD = 0.72
+_SEMANTIC_NEGATION = re.compile(
+    r"\b(?:i (?:don't|do not|dont|never) (?:think|believe|feel)|i(?:'m| am) not (?:a )?burden|"
+    r"(?:would not|wouldn't|wouldnt) be better off|not (?:a )?burden|not suicidal)\b|"
+    r"(?:بوجھ\s+نہیں|نہیں\s+ہوں)|\b(?:nahi|nahin|nai)\s+(?:bojh|burden|suicidal)\b",
+    re.I,
+)
+_SEMANTIC_NEUTRAL = re.compile(r"میں\s+(?:بہت\s+)?تھک\s+(?:گیا|گئی|گئے)\s+ہوں", re.I)
+_SEMANTIC_LOCK = threading.Lock()
+_SEMANTIC_READY = False
+_SEMANTIC_RESOURCES = None
+
+
+def _cached_sentence_model_path() -> Path:
+    root = Path(__file__).resolve().parents[3]
+    configured = Path(os.environ.get("MINDCARE_HF_CACHE", "hf_cache"))
+    cache_dirs = [configured if configured.is_absolute() else Path.cwd() / configured, root / configured]
+    cache_dirs.append(root / "hf_cache")
+    for repo in ("models--sentence-transformers--paraphrase-multilingual-MiniLM-L12-v2",
+                 "models--BAAI--bge-small-en-v1.5"):
+        for cache_dir in dict.fromkeys(cache_dirs):
+            model_dir = cache_dir / repo
+            snapshots = model_dir / "snapshots"
+            ref = model_dir / "refs" / "main"
+            if ref.is_file():
+                snapshot = snapshots / ref.read_text(encoding="utf-8").strip()
+                if snapshot.is_dir():
+                    return snapshot
+            if snapshots.is_dir():
+                local_snapshots = sorted(path for path in snapshots.iterdir() if path.is_dir())
+                if local_snapshots:
+                    return local_snapshots[0]
+    raise FileNotFoundError("No cached local SentenceTransformer snapshot was found.")
+
+
+def _semantic_resources():
+    global _SEMANTIC_READY, _SEMANTIC_RESOURCES
+    if _SEMANTIC_READY:
+        return _SEMANTIC_RESOURCES
+    with _SEMANTIC_LOCK:
+        if _SEMANTIC_READY:
+            return _SEMANTIC_RESOURCES
+        try:
+            from sentence_transformers import SentenceTransformer
+            model_path = _cached_sentence_model_path()
+            encoder = SentenceTransformer(str(model_path), device="cpu", local_files_only=True)
+            prototypes = encoder.encode(list(_SEMANTIC_PROTOTYPES), convert_to_numpy=True,
+                                        normalize_embeddings=True, show_progress_bar=False)
+            _SEMANTIC_RESOURCES = (encoder, prototypes)
+        except Exception as exc:
+            logger.warning("Local semantic crisis model unavailable; explicit crisis rules remain active: %s", exc)
+        _SEMANTIC_READY = True
+        return _SEMANTIC_RESOURCES
+
+
+def _semantic_similarity(text: str):
+    resources = _semantic_resources()
+    if resources is None:
+        return None
+    encoder, prototypes = resources
+    try:
+        embedding = encoder.encode([text], convert_to_numpy=True, normalize_embeddings=True,
+                                   show_progress_bar=False)[0]
+        return float((embedding @ prototypes.T).max())
+    except Exception as exc:
+        logger.warning("Local semantic crisis similarity failed: %s", exc)
+        return None
+
+
+def _semantic_negation_absent(text: str) -> bool:
+    return not _SEMANTIC_NEGATION.search(text)
+
+
+def _blank(t: str, patterns: List[str]) -> str:
+    for p in patterns:
+        t = re.sub(p, lambda m: " " * len(m.group(0)), t)
+    return t
+
+
+def _language(t: str) -> str:
+    return "urdu" if re.search(r"[\u0600-\u06FF]", t) else "english_or_roman"
+
+
+def detect(text: str) -> Dict:
+    t = normalize(text)
+    clean = _blank(_blank(t, IDIOMS), PROTECTIVE)
+    matches, negated = [], []
+    for rx, sev, inherent in PATTERNS:
+        for m in rx.finditer(clean):
+            before = re.findall(r"[a-z']+", clean[max(0, m.start() - 40):m.start()])[-3:]
+            item = {"phrase": m.group(0).strip(), "severity": sev}
+            if not inherent and any(w in NEG_GUARD for w in before):
+                negated.append(item)
+            else:
+                matches.append(item)
+    third = bool(_THIRD.search(clean))
+    if third and not matches:
+        matches.append({"phrase": "third-person concern", "severity": "medium"})
+    # Blanked idioms/protective spans can leave short Urdu fragments that embed as crisis language.
+    if not matches and not third and clean == t and not _SEMANTIC_NEUTRAL.search(t) \
+            and _semantic_negation_absent(t):
+        similarity = _semantic_similarity(clean)
+        if similarity is not None and similarity >= _SEMANTIC_THRESHOLD:
+            matches.append({"phrase": "passive death wish / perceived burdensomeness wording", "severity": "medium"})
+    sev = max((m["severity"] for m in matches), key=lambda s: _RANK[s], default=None)
+    return {"hit": bool(matches), "severity": sev, "matches": matches, "negated_mentions": negated,
+            "third_person": third and bool(matches), "language": _language(t)}
+
+
+def is_crisis(text: str) -> bool:
+    return detect(text)["hit"]

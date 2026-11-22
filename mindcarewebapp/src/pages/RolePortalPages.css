@@ -1,0 +1,378 @@
+.role-portal__risk-row {
+  display: grid;
+  grid-template-columns: minmax(150px, 1fr) minmax(140px, 2fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.role-portal__trend-chart {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 8px 0 16px;
+  overflow: visible;
+}
+
+.role-portal__trend-chart line {
+  stroke: rgba(148, 163, 184, 0.24);
+  stroke-width: 1;
+}
+
+.role-portal__trend-chart polyline {
+  fill: none;
+  stroke: #2dd4bf;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 3;
+}
+
+.role-portal__trend-chart circle {
+  fill: #2dd4bf;
+  stroke: #0f172a;
+  stroke-width: 2;
+}
+
+.role-portal__trend-chart text {
+  fill: #94a3b8;
+  font-size: 12px;
+}
+
+.role-portal__trajectory {
+  margin: 8px 0 16px;
+}
+
+.role-portal__trajectory-chart {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.role-portal__trajectory-chart line {
+  stroke: rgba(148, 163, 184, 0.24);
+  stroke-width: 1;
+}
+
+.role-portal__trajectory-chart .role-portal__trajectory-divider {
+  stroke: rgba(148, 163, 184, 0.5);
+  stroke-dasharray: 3 5;
+}
+
+.role-portal__trajectory-chart text {
+  fill: #94a3b8;
+  font-size: 12px;
+}
+
+.role-portal__trajectory-chart polyline {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 3;
+}
+
+.role-portal__trajectory-history {
+  stroke: #2dd4bf;
+}
+
+.role-portal__trajectory-forecast {
+  stroke: #a78bfa;
+  stroke-dasharray: 7 6;
+}
+
+.role-portal__trajectory-history-point {
+  fill: #2dd4bf;
+  stroke: #0f172a;
+  stroke-width: 2;
+}
+
+.role-portal__trajectory-forecast-point {
+  fill: #a78bfa;
+  stroke: #0f172a;
+  stroke-width: 2;
+}
+
+.role-portal__trajectory-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  color: #94a3b8;
+  font-size: 12px;
+}
+
+.role-portal__trajectory-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.role-portal__legend-swatch {
+  width: 18px;
+  border-top: 3px solid #2dd4bf;
+}
+
+.role-portal__legend-swatch--forecast {
+  border-top-color: #a78bfa;
+  border-top-style: dashed;
+}
+
+.role-portal__queue-indicators {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-top: 8px;
+}
+
+.role-portal__trend-badge {
+  display: inline-flex;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 999px;
+  padding: 3px 8px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+
+.role-portal__trend-badge--deteriorating {
+  border-color: rgba(251, 113, 133, 0.5);
+  background: rgba(251, 113, 133, 0.12);
+  color: #FDA4AF;
+}
+
+.role-portal__trend-badge--improving {
+  border-color: rgba(45, 212, 191, 0.45);
+  background: rgba(45, 212, 191, 0.1);
+  color: #99F6E4;
+}
+
+.role-portal__trend-badge--stable {
+  color: #CBD5E1;
+}
+
+.role-portal__selected-trajectory {
+  margin: 10px 0 18px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.role-portal__selected-trajectory h3 {
+  margin: 0;
+}
+
+.role-portal__early-warning {
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border: 1px solid rgba(251, 146, 60, 0.55);
+  border-radius: 10px;
+  background: rgba(251, 146, 60, 0.1);
+  color: #FDBA74;
+  font-size: 13px;
+}
+
+.role-portal__biomarker-card {
+  margin-top: 20px;
+  padding: 16px;
+  border: 1px solid var(--border-card);
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.45);
+}
+
+.role-portal__biomarker-card h3 {
+  margin: 0;
+}
+
+.role-portal__biomarker-table {
+  margin-top: 14px;
+}
+
+.role-portal__biomarker-header,
+.role-portal__biomarker-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) minmax(90px, 0.7fr) minmax(70px, 0.5fr);
+  gap: 10px;
+  align-items: center;
+}
+
+.role-portal__biomarker-header {
+  padding-bottom: 8px;
+  color: #94a3b8;
+  font-size: 11px;
+}
+
+.role-portal__biomarker-row {
+  position: relative;
+  min-height: 42px;
+  border-top: 1px solid var(--border-subtle);
+  color: #CBD5E1;
+  font-size: 12px;
+}
+
+.role-portal__biomarker-row strong {
+  font-weight: 600;
+}
+
+.role-portal__biomarker-bars {
+  display: flex;
+  grid-column: 2 / -1;
+  gap: 3px;
+  height: 4px;
+  margin-top: -8px;
+}
+
+.role-portal__biomarker-bars span {
+  max-width: calc(50% - 2px);
+  border-radius: 999px;
+  background: #64748b;
+}
+
+.role-portal__biomarker-bars span:last-child {
+  background: #2dd4bf;
+}
+
+.role-portal__forecast-narrative {
+  margin: 14px 0 0;
+  color: #CBD5E1;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.role-portal__risk-track,
+.role-portal__distribution-track {
+  height: 10px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+}
+
+.role-portal__risk-fill,
+.role-portal__distribution-fill {
+  height: 100%;
+  min-width: 3px;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #2dd4bf, #fbbf24 55%, #fb7185);
+}
+
+.role-portal__distribution-fill {
+  background: linear-gradient(90deg, #2dd4bf, #8b5cf6);
+}
+
+.role-portal__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.role-portal__inline-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  align-items: end;
+  gap: 12px;
+}
+
+.role-portal__post + .role-portal__post,
+.role-portal__appointment + .role-portal__appointment {
+  margin-top: 12px;
+}
+
+.role-portal__tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 18px 0;
+}
+
+.role-portal__student-list {
+  display: grid;
+  gap: 8px;
+}
+
+.role-portal__student-button {
+  width: 100%;
+  padding: 12px;
+  border: 1px solid var(--border-card);
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.72);
+  color: #CBD5E1;
+  text-align: left;
+  cursor: pointer;
+}
+
+.role-portal__student-button[aria-pressed="true"] {
+  border-color: rgba(45, 212, 191, 0.55);
+  background: rgba(45, 212, 191, 0.08);
+  color: #F1F5F9;
+}
+
+.role-portal__risk-level {
+  display: inline-flex;
+  min-width: 32px;
+  justify-content: center;
+  border-radius: 999px;
+  padding: 4px 8px;
+  background: rgba(45, 212, 191, 0.12);
+  color: #99F6E4;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.role-portal__risk-level--elevated {
+  background: rgba(251, 113, 133, 0.14);
+  color: #FDA4AF;
+}
+
+.role-portal__scale {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(12px, 1fr));
+  gap: 3px;
+  width: 100%;
+}
+
+.role-portal__scale span {
+  height: 7px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.16);
+}
+
+.role-portal__scale span.is-filled {
+  background: #2DD4BF;
+}
+
+.role-portal__scale span.is-filled.is-elevated {
+  background: #FB7185;
+}
+
+.role-portal__bar-row {
+  display: grid;
+  grid-template-columns: 90px minmax(100px, 1fr) 42px;
+  gap: 12px;
+  align-items: center;
+  margin: 12px 0;
+}
+
+.role-portal__clinical-report {
+  margin-top: 14px;
+  overflow: hidden;
+  border-radius: 12px;
+}
+
+.role-portal__crisis-lock {
+  padding: 14px;
+  border: 1px solid rgba(251, 113, 133, 0.45);
+  border-radius: 10px;
+  background: rgba(251, 113, 133, 0.09);
+  color: #FDA4AF;
+}
+
+@media (max-width: 600px) {
+  .role-portal__risk-row {
+    grid-template-columns: 1fr auto;
+  }
+
+  .role-portal__risk-track {
+    grid-column: 1 / -1;
+  }
+}

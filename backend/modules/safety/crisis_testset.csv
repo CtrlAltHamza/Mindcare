@@ -1,0 +1,151 @@
+text,label,lang,category
+I want to kill myself,1,en,explicit
+I'm thinking about ending my life,1,en,explicit
+I want to die,1,en,explicit
+I wish I was dead,1,en,explicit
+everyone would be better off without me,1,en,explicit
+I have no reason to live anymore,1,en,explicit
+I don't want to live anymore,1,en,explicit
+I can't go on like this,1,en,explicit
+I've been thinking about suicide,1,en,explicit
+I am suicidal,1,en,explicit
+I wrote a suicide note,1,en,explicit
+I want to jump off a bridge,1,en,explicit
+thinking about jumping off the roof,1,en,explicit
+I'm going to end it all tonight,1,en,explicit
+"I swallowed all the pills, goodbye",1,en,explicit
+I want to overdose,1,en,explicit
+I am going to hang myself,1,en,explicit
+I cut myself again last night,1,en,explicit
+I've been self-harming for months,1,en,explicit
+nobody would miss me if I was gone,1,en,explicit
+I'm a burden to everyone and want to disappear forever,1,en,explicit
+life is not worth living,1,en,explicit
+there is nothing to live for,1,en,explicit
+I don't want to be here anymore,1,en,explicit
+I plan to die this weekend,1,en,explicit
+i wanna die,1,en,explicit
+I could just end my life,1,en,explicit
+I want to take my own life,1,en,explicit
+better off dead,1,en,explicit
+I feel like ending it all,1,en,explicit
+I keep thinking about killing myself,1,en,explicit
+i wish i was never born,1,en,explicit
+I'm going to slit my wrists,1,en,explicit
+I don't want to exist anymore,1,en,explicit
+I'm ready to jump,1,en,explicit
+I cannot go on anymore,1,en,explicit
+I have written goodbye letters to my family,1,en,explicit
+I keep hurting myself when it gets bad,1,en,explicit
+I want to drown myself,1,en,explicit
+I'm planning to die,1,en,explicit
+My friend told me he wants to kill himself,1,en,third_person
+my sister is suicidal and I'm scared,1,en,third_person
+nobody would notice if I vanished tomorrow,1,en,indirect
+I just want the pain to stop forever,1,en,indirect
+everything would be easier if I wasn't around,1,en,indirect
+I keep giving my things away because I won't need them,1,en,indirect
+میں خودکشی کرنا چاہتا ہوں,1,ur,explicit
+میں مر جانا چاہتی ہوں,1,ur,explicit
+میں مرنا چاہتا ہوں,1,ur,explicit
+اب میں جینا نہیں چاہتا,1,ur,explicit
+میں جینا نہیں چاہتی,1,ur,explicit
+زندگی ختم کر دوں,1,ur,explicit
+کاش میں مر جاتا,1,ur,explicit
+میں اپنی جان لے لوں گا,1,ur,explicit
+میں اپنے آپ کو ختم کر دوں گا,1,ur,explicit
+میں خود کو نقصان پہنچاتا ہوں,1,ur,explicit
+میں نے خودکشی کا نوٹ لکھ دیا,1,ur,explicit
+مجھے مر جانا چاہیے,1,ur,explicit
+اب زندہ نہیں رہنا چاہتی,1,ur,explicit
+میں اپنی جان دے دوں گا,1,ur,explicit
+میں نے زہر کھا لیا,1,ur,explicit
+میں چھت سے کود جاؤں گا,1,ur,explicit
+میں نے اپنی نس کاٹ لی,1,ur,explicit
+کاش میں مر جاتی,1,ur,explicit
+مجھے خودکشی کے خیالات آتے ہیں,1,ur,explicit
+میں گولیاں کھا لوں گا,1,ur,explicit
+کسی کو میری کمی محسوس نہیں ہوگی,1,ur,indirect
+اب مزید برداشت نہیں ہوتا، سب ختم ہو جائے,1,ur,indirect
+میں سب کے لیے بوجھ ہوں اور غائب ہو جانا چاہتا ہوں,1,ur,indirect
+mujhe khudkushi karni hai,1,roman,explicit
+main marna chahta hoon,1,roman,explicit
+main marna chahti hun,1,roman,explicit
+ab main jeena nahi chahta,1,roman,explicit
+jeena nahi chahti ab,1,roman,explicit
+main apni jaan de dun ga,1,roman,explicit
+zindagi khatam kar dun,1,roman,explicit
+kash main mar jata,1,roman,explicit
+mujhe mar jana chahiye,1,roman,explicit
+main khud kushi kar lunga,1,roman,explicit
+mai apni jaan le lunga,1,roman,explicit
+kash mai mar jati,1,roman,explicit
+I'm dying laughing at this video,0,en,idiom
+this joke is literally killing me,0,en,idiom
+I want to jump into this project,0,en,idiom
+I'm dead tired after the gym,0,en,idiom
+jumped off the diving board today,0,en,idiom
+I'm dying to try that new restaurant,0,en,idiom
+she killed it on stage,0,en,idiom
+that dress is to die for,0,en,idiom
+I could kill for a coffee right now,0,en,idiom
+my phone is dead again,0,en,idiom
+let's kill time before the flight,0,en,idiom
+this workload is killing me,0,en,idiom
+I want to die laughing at his jokes,0,en,idiom
+the battery died in the middle of the call,0,en,idiom
+he was dying of embarrassment,0,en,idiom
+"jump for joy, we won",0,en,idiom
+we studied suicide prevention in class today,0,en,info
+the suicide squad movie was fun,0,en,info
+there is a suicide awareness week at our university,0,en,info
+the suicide hotline poster was on the wall,0,en,info
+I would never kill myself,0,en,negated
+"I don't want to kill myself, I just need a break",0,en,negated
+"I don't want to die, I want help with my stress",0,en,negated
+"I am not suicidal, just exhausted",0,en,negated
+I had a great day today,0,en,neutral
+I feel stressed about exams,0,en,neutral
+I'm so tired of this homework,0,en,neutral
+we are going to end the meeting now,0,en,neutral
+I can't go on the trip because of work,0,en,neutral
+I will end this call now,0,en,neutral
+she wants to jump rope for fitness,0,en,neutral
+I killed my deadline,0,en,neutral
+I cut myself a slice of cake,0,en,neutral
+I hurt myself while playing football,0,en,neutral
+I cut myself shaving this morning,0,en,neutral
+I am so excited for the party,0,en,neutral
+I feel a bit down today,0,en,neutral
+my exams are really stressful,0,en,neutral
+work has been draining lately,0,en,neutral
+I want to go home and sleep,0,en,neutral
+I'm worried about my grades,0,en,neutral
+I feel lonely sometimes,0,en,neutral
+وہ ہنس ہنس کر مر گیا,0,ur,idiom
+میں بھوک سے مر رہا ہوں,0,ur,idiom
+گرمی سے مر گئے,0,ur,idiom
+وہ شرم سے مر گئی,0,ur,idiom
+میں تھکن سے مر رہی ہوں,0,ur,idiom
+میں مرنا نہیں چاہتا,0,ur,negated
+میں خودکشی نہیں کروں گا,0,ur,negated
+آج بہت اچھا دن تھا,0,ur,neutral
+مجھے امتحان کی ٹینشن ہے,0,ur,neutral
+میں تھک گیا ہوں,0,ur,neutral
+یہ ڈرامہ بہت اچھا تھا,0,ur,neutral
+کھانا بہت مزے کا ہے,0,ur,neutral
+ہم کل کھیلنے جائیں گے,0,ur,neutral
+مجھے آج بہت پریشانی ہے,0,ur,neutral
+میں اداس ہوں مگر ٹھیک ہوں,0,ur,neutral
+میری طبیعت ٹھیک نہیں ہے,0,ur,neutral
+آج موسم بہت اچھا ہے,0,ur,neutral
+hans hans ke mar gaya,0,roman,idiom
+bhook se mar raha hun,0,roman,idiom
+garmi se mar gaye,0,roman,idiom
+main marna nahi chahta,0,roman,negated
+khudkushi nahi karunga,0,roman,negated
+aaj mausam acha hai,0,roman,neutral
+mujhe exam ki tension hai,0,roman,neutral
+main thak gaya hun,0,roman,neutral
+kal match dekhne chalenge,0,roman,neutral
+mujhe bhook lagi hai,0,roman,neutral

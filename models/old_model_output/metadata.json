@@ -1,0 +1,43 @@
+{
+  "num_classes": 8,
+  "class_names": [
+    "Normal",
+    "Mild Stress",
+    "Moderate Behavioral",
+    "Anxiety",
+    "Depression / Mood Disorder",
+    "Personality / Social Distress",
+    "Severe Clinical",
+    "Crisis / Suicidal Risk"
+  ],
+  "level_names": {
+    "0": "Normal",
+    "1": "Mild Stress",
+    "2": "Moderate Behavioral",
+    "3": "Anxiety",
+    "4": "Depression / Mood Disorder",
+    "5": "Personality / Social Distress",
+    "6": "Severe Clinical",
+    "7": "Crisis / Suicidal Risk"
+  },
+  "intervention_map": {
+    "0": "Maintain healthy lifestyle.",
+    "1": "Practice stress management.",
+    "2": "Use coping strategies and support.",
+    "3": "Counselling recommended.",
+    "4": "Clinical therapy advised.",
+    "5": "Structured therapy (CBT/DBT).",
+    "6": "Medical intervention required.",
+    "7": "Immediate crisis support required."
+  },
+  "max_len": 128,
+  "max_vocab": 20000,
+  "sbert_model": "all-MiniLM-L6-v2",
+  "sample_size": 20000,
+  "model_accuracies": {
+    "sbert_lr": 0.7607,
+    "lstm": 0.413,
+    "bilstm_attn": 0.6187,
+    "sbert_bilstm": 0.7477
+  }
+}

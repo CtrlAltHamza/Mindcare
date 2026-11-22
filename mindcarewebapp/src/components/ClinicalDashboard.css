@@ -1,0 +1,462 @@
+.clinical-dashboard__report {
+    margin-bottom: 32px;
+    padding: 22px;
+    border: 1px solid #E2E8F0;
+    border-radius: 12px;
+    background: #FFFFFF;
+    color: #1E293B;
+}
+
+.clinical-dashboard__report-heading,
+.clinical-dashboard__report-summary,
+.clinical-dashboard__channels {
+    display: flex;
+    gap: 16px;
+}
+
+.clinical-dashboard__report-heading {
+    align-items: flex-start;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    margin-bottom: 18px;
+}
+
+.clinical-dashboard__report-heading h3,
+.clinical-dashboard__observations h4,
+.clinical-dashboard__channel h4 {
+    margin: 0;
+    color: #0F172A;
+}
+
+.clinical-dashboard__report-heading p,
+.clinical-dashboard__report-card p {
+    margin: 5px 0 0;
+    color: #64748B;
+    font-size: 13px;
+}
+
+.clinical-dashboard__print-button {
+    flex: 0 0 auto;
+    border: 1px solid #0F766E;
+    border-radius: 8px;
+    padding: 10px 14px;
+    background: #0F766E;
+    color: #FFFFFF;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.clinical-dashboard__print-button:hover {
+    background: #115E59;
+}
+
+.clinical-dashboard__triage-badge {
+    flex: 0 0 auto;
+    padding: 8px 14px;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1.4;
+}
+
+.clinical-dashboard__triage-badge--low,
+.clinical-dashboard__report-card.clinical-dashboard__triage-card--low {
+    border-color: #86EFAC;
+    background: #F0FDF4;
+    color: #166534;
+}
+
+.clinical-dashboard__triage-badge--moderate,
+.clinical-dashboard__report-card.clinical-dashboard__triage-card--moderate {
+    border-color: #FDE68A;
+    background: #FFFBEB;
+    color: #92400E;
+}
+
+.clinical-dashboard__triage-badge--high,
+.clinical-dashboard__report-card.clinical-dashboard__triage-card--high {
+    border-color: #FDBA74;
+    background: #FFF7ED;
+    color: #9A3412;
+}
+
+.clinical-dashboard__triage-badge--crisis,
+.clinical-dashboard__report-card.clinical-dashboard__triage-card--crisis {
+    border-color: #FCA5A5;
+    background: #FEF2F2;
+    color: #991B1B;
+}
+
+.clinical-dashboard__report-summary {
+    margin-bottom: 20px;
+}
+
+.clinical-dashboard__report-card,
+.clinical-dashboard__channel {
+    flex: 1;
+    min-width: 0;
+    padding: 16px;
+    border: 1px solid #E2E8F0;
+    border-radius: 9px;
+    background: #F8FAFC;
+}
+
+.clinical-dashboard__report-card > span {
+    display: block;
+    color: #64748B;
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+}
+
+.clinical-dashboard__report-card > strong {
+    display: block;
+    margin-top: 6px;
+    color: #0F172A;
+    font-size: 20px;
+    overflow-wrap: anywhere;
+}
+
+.clinical-dashboard__triage-card {
+    border-width: 1px;
+}
+
+.clinical-dashboard__triage-card > strong,
+.clinical-dashboard__triage-card > p {
+    color: inherit;
+}
+
+.clinical-dashboard__crisis-support {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid currentColor;
+    font-size: 13px;
+}
+
+.clinical-dashboard__crisis-support > strong {
+    display: block;
+}
+
+.clinical-dashboard__crisis-support ul {
+    margin: 6px 0 0;
+    padding-left: 18px;
+}
+
+.clinical-dashboard__crisis-support li {
+    margin: 4px 0;
+}
+
+.clinical-dashboard__crisis-support a {
+    color: inherit;
+    font-weight: 700;
+}
+
+.clinical-dashboard__congruence-track {
+    height: 7px;
+    margin-top: 12px;
+    overflow: hidden;
+    border-radius: 5px;
+    background: #E2E8F0;
+}
+
+.clinical-dashboard__congruence-track span {
+    display: block;
+    height: 100%;
+    background: #0F766E;
+}
+
+.clinical-dashboard__observations {
+    margin-bottom: 20px;
+}
+
+.clinical-dashboard__observations ul,
+.clinical-dashboard__channel ul {
+    margin: 9px 0 0;
+    padding-left: 20px;
+}
+
+.clinical-dashboard__observations li,
+.clinical-dashboard__channel li,
+.clinical-dashboard__observations p {
+    margin: 5px 0;
+    color: #334155;
+    font-size: 13px;
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+}
+
+.clinical-dashboard__observations .clinical-dashboard__observation-alert {
+    padding: 8px 10px;
+    border-left: 3px solid #D97706;
+    border-radius: 3px;
+    background: #FFFBEB;
+    color: #78350F;
+    list-style-position: inside;
+}
+
+.clinical-dashboard__channels {
+    align-items: stretch;
+}
+
+.clinical-dashboard__channel h4 {
+    font-size: 14px;
+}
+
+.clinical-dashboard__indicator-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    align-items: stretch;
+}
+
+.clinical-dashboard__indicator-card h4,
+.clinical-dashboard__correlates h4,
+.clinical-dashboard__summary-text h4 {
+    margin: 0;
+    color: #0F172A;
+    font-size: 14px;
+}
+
+.clinical-dashboard__indicator-list {
+    display: grid;
+    gap: 12px;
+    margin-top: 14px;
+}
+
+.clinical-dashboard__indicator-label {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 5px;
+    color: #334155;
+    font-size: 12px;
+}
+
+.clinical-dashboard__indicator-label span {
+    overflow-wrap: anywhere;
+}
+
+.clinical-dashboard__indicator-label strong {
+    flex: 0 0 auto;
+    color: #0F172A;
+}
+
+.clinical-dashboard__indicator-track {
+    height: 7px;
+    overflow: hidden;
+    border-radius: 5px;
+    background: #E2E8F0;
+}
+
+.clinical-dashboard__indicator-track span {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: #0F766E;
+}
+
+.clinical-dashboard__empty-metrics,
+.clinical-dashboard__evidence-list,
+.clinical-dashboard__correlates-note {
+    color: #64748B;
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+.clinical-dashboard__empty-metrics {
+    margin: 12px 0 0;
+}
+
+.clinical-dashboard__evidence-list {
+    margin-top: 12px !important;
+}
+
+.clinical-dashboard__correlates {
+    margin-top: 20px;
+    padding: 16px;
+    border: 1px solid #E2E8F0;
+    border-radius: 9px;
+    background: #FFFFFF;
+}
+
+.clinical-dashboard__aggregate {
+    margin-top: 20px;
+    padding: 16px;
+    border: 1px solid #E2E8F0;
+    border-radius: 9px;
+    background: #FFFFFF;
+}
+
+.clinical-dashboard__aggregate h4 {
+    margin: 0;
+    color: #0F172A;
+    font-size: 14px;
+}
+
+.clinical-dashboard__correlates-note {
+    margin: 5px 0 0;
+}
+
+.clinical-dashboard__correlates ul {
+    margin: 10px 0 0;
+    padding-left: 20px;
+}
+
+.clinical-dashboard__correlates li {
+    margin: 10px 0;
+    color: #334155;
+    font-size: 13px;
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+}
+
+.clinical-dashboard__correlates li p {
+    margin: 4px 0 0;
+}
+
+.clinical-dashboard__correlate-source,
+.clinical-dashboard__correlate-score {
+    color: #64748B;
+    font-size: 12px;
+}
+
+.clinical-dashboard__summary-text {
+    margin: 18px 0 0;
+    padding: 16px;
+    border: 1px solid #CBD5E1;
+    border-left: 4px solid #0F766E;
+    border-radius: 8px;
+    background: #F8FAFC;
+    color: #334155;
+    font-size: 13px;
+    line-height: 1.6;
+}
+
+.clinical-dashboard__summary-text p {
+    margin: 8px 0;
+    overflow-wrap: anywhere;
+}
+
+.clinical-dashboard__summary-text > span {
+    color: #64748B;
+    font-size: 11px;
+}
+
+@media (max-width: 720px) {
+    .clinical-dashboard__report-heading,
+    .clinical-dashboard__report-summary,
+    .clinical-dashboard__channels {
+        flex-direction: column;
+    }
+
+    .clinical-dashboard__print-button {
+        align-self: flex-start;
+    }
+
+    .clinical-dashboard__triage-badge {
+        align-self: flex-start;
+    }
+}
+
+@media print {
+    @page {
+        margin: 16mm;
+    }
+
+    body * {
+        visibility: hidden !important;
+    }
+
+    .clinical-dashboard,
+    .clinical-dashboard * {
+        visibility: visible !important;
+    }
+
+    .clinical-dashboard {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        padding: 0 !important;
+        overflow: visible !important;
+        border-radius: 0 !important;
+        background: #FFFFFF !important;
+        color: #0F172A !important;
+        font-family: Arial, sans-serif !important;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+    }
+
+    .clinical-dashboard__print-button {
+        display: none !important;
+    }
+
+    nav,
+    [role="navigation"],
+    button {
+        display: none !important;
+    }
+
+    .clinical-dashboard__metric-grid,
+    .clinical-dashboard__history {
+        display: none !important;
+    }
+
+    .clinical-dashboard__history,
+    .clinical-dashboard__channel,
+    .clinical-dashboard__report-card,
+    .clinical-dashboard__correlates,
+    .clinical-dashboard__aggregate,
+    .clinical-dashboard__summary-text {
+        border: 1px solid #CBD5E1 !important;
+        box-shadow: none !important;
+        background: #FFFFFF !important;
+        color: #0F172A !important;
+        break-inside: avoid;
+        page-break-inside: avoid;
+    }
+
+    .clinical-dashboard__report-summary,
+    .clinical-dashboard__indicator-grid {
+        display: grid !important;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .clinical-dashboard__header,
+    .clinical-dashboard__report-heading {
+        break-inside: avoid;
+    }
+
+    .clinical-dashboard h2,
+    .clinical-dashboard h3,
+    .clinical-dashboard h4,
+    .clinical-dashboard p,
+    .clinical-dashboard li,
+    .clinical-dashboard span,
+    .clinical-dashboard strong {
+        color: #0F172A !important;
+    }
+
+    .clinical-dashboard__triage-badge,
+    .clinical-dashboard__triage-card {
+        border-color: #64748B !important;
+        background: #FFFFFF !important;
+    }
+
+    .clinical-dashboard__crisis-support {
+        border-color: #64748B !important;
+    }
+
+    .clinical-dashboard__indicator-track,
+    .clinical-dashboard__congruence-track {
+        border: 1px solid #94A3B8;
+        background: #E2E8F0 !important;
+    }
+}
+
+@keyframes pulse {
+    0% { opacity: 1; }
+    50% { opacity: 0.4; }
+    100% { opacity: 1; }
+}

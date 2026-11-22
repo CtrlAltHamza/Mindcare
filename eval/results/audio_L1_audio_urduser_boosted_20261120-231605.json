@@ -1,0 +1,101 @@
+{
+  "module": "audio",
+  "split": "L1",
+  "name": "audio_urduser_boosted",
+  "timestamp_utc": "20261120-231605",
+  "git_commit": "no-git",
+  "manifest": "eval/datasets/manifests/audio_urduser_test.csv",
+  "manifest_hash": "3ca71e36051d37e3",
+  "seed": 42,
+  "data_split": "test",
+  "labels": [
+    "angry",
+    "happy",
+    "neutral",
+    "sad"
+  ],
+  "metrics": {
+    "n": 32,
+    "answered": 32,
+    "coverage": 1.0,
+    "macro_f1_strict": 0.648,
+    "accuracy_strict": 0.6562,
+    "macro_f1_answered": 0.648,
+    "accuracy_answered": 0.6562,
+    "per_class": {
+      "angry": {
+        "precision": 0.8889,
+        "recall": 1.0,
+        "f1": 0.9412,
+        "support": 8
+      },
+      "happy": {
+        "precision": 0.5,
+        "recall": 0.375,
+        "f1": 0.4286,
+        "support": 8
+      },
+      "neutral": {
+        "precision": 0.5,
+        "recall": 0.625,
+        "f1": 0.5556,
+        "support": 8
+      },
+      "sad": {
+        "precision": 0.7143,
+        "recall": 0.625,
+        "f1": 0.6667,
+        "support": 8
+      }
+    },
+    "confusion_matrix": [
+      [
+        8,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        3,
+        4,
+        1
+      ],
+      [
+        0,
+        2,
+        5,
+        1
+      ],
+      [
+        1,
+        1,
+        1,
+        5
+      ]
+    ],
+    "confusion_labels": [
+      "angry",
+      "happy",
+      "neutral",
+      "sad"
+    ],
+    "macro_f1_answered_ci95": [
+      0.4725,
+      0.7868
+    ],
+    "ece": 0.2554,
+    "abstention_policy": {
+      "threshold": 0.867187,
+      "coverage": 0.125,
+      "accuracy": 1.0,
+      "target": 0.9,
+      "reachable": true
+    },
+    "latency": {
+      "mean_ms": 385.6,
+      "p50_ms": 55.7,
+      "p95_ms": 200.6
+    }
+  }
+}

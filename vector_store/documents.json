@@ -1,0 +1,79 @@
+{
+  "9dda0fd3-2b10-4b3b-b679-b5e3091751d8": {
+    "name": "Mental Helth Guide.pdf",
+    "file_hash": "46690eb935664d41902bac2cf947fa73a9aad9dbdc0eaaf7d4bb411186466cc0",
+    "upload_date": "2026-09-28T22:58:49.086739+00:00",
+    "format": "pdf",
+    "num_chunks": 856
+  },
+  "1419e5e2-1860-47f3-8565-5ff458567a1e": {
+    "name": "understanding-psychological-disorders-causes-types-and-treatment.pdf",
+    "file_hash": "a77d507368a55f8300667320275eb804fea0f52d51e96389c055a6bcad4165ca",
+    "upload_date": "2026-09-28T22:59:12.873930+00:00",
+    "format": "pdf",
+    "num_chunks": 16
+  },
+  "169b0462-d15e-4720-8203-6543f725e645": {
+    "name": "WHO_mhGAP_HIG_Pakistan_EN.pdf",
+    "file_hash": "08fcff26e446bf6fc3045fdfb12624eddde78535c1e91432db5768a1b13ac405",
+    "upload_date": "2026-10-07T20:41:09.697233+00:00",
+    "format": "pdf",
+    "num_chunks": 180
+  },
+  "66a03863-8f8e-439b-a791-595cab10267f": {
+    "name": "WHO_EMRO_MentalHealth_Report_EN.pdf",
+    "file_hash": "aaa6ce06dacc1058ba8b695b7d8146d33abfdfcf8a13ea7d888f71a01a833cbe",
+    "upload_date": "2026-10-07T20:41:15.672669+00:00",
+    "format": "pdf",
+    "num_chunks": 706
+  },
+  "9c065e64-123e-44e2-99d3-3bbcdc4b019c": {
+    "name": "NHS_MindToMind_UR.pdf",
+    "file_hash": "33db5992801612101c0e9c02e7faecaf8000d2682cbcfc505f05fc1e233af8b0",
+    "upload_date": "2026-10-07T20:41:35.691682+00:00",
+    "format": "pdf",
+    "num_chunks": 12
+  },
+  "39bb38af-1af8-4670-84f5-3f2d515d1bff": {
+    "name": "phq9_scale.txt",
+    "file_hash": "df81e1a6a189a9546c264a119abdc2affec7f2109b7995a652ade4af35327b38",
+    "upload_date": "2026-11-19T20:48:11.788447+00:00",
+    "format": "txt",
+    "num_chunks": 6
+  },
+  "90f62117-6ed3-452b-898b-e39a73a2b554": {
+    "name": "gad7_scale.txt",
+    "file_hash": "537c5244244420a078751055bffba62ecea3a4f66c43f27c3f5f1cacd272aab0",
+    "upload_date": "2026-11-19T20:48:29.470546+00:00",
+    "format": "txt",
+    "num_chunks": 5
+  },
+  "7e2f2346-25ab-41b4-a229-84375424ba40": {
+    "name": "dsm5_multimodal_markers.txt",
+    "file_hash": "39ea154f0c68e864d4c7b1fd119fd18d653eefbd6cae50f039e9018d174928a0",
+    "upload_date": "2026-11-19T20:48:29.534619+00:00",
+    "format": "txt",
+    "num_chunks": 8
+  },
+  "98afb022-c67c-4101-8008-ce5afdd9ba52": {
+    "name": "pakistan_wellness_protocols.txt",
+    "file_hash": "9ff037c23142c1857c309cfdf8769b0f5ed54760dd875e3a52b7a7e40a45d699",
+    "upload_date": "2026-11-19T20:48:29.593038+00:00",
+    "format": "txt",
+    "num_chunks": 9
+  },
+  "49541e9b-905f-4fee-bb78-dd90ba4c3400": {
+    "name": "who_mhgap_depression_anxiety.txt",
+    "file_hash": "ebf0e984a18658899703a32cb874a6b12082e7f56189a4911ac52f28d160f0ef",
+    "upload_date": "2026-11-21T20:15:57.218075+00:00",
+    "format": "txt",
+    "num_chunks": 10
+  },
+  "6b4e06f0-b96f-4f10-a78c-d95e40c8e0f7": {
+    "name": "cbt_behavioral_activation.txt",
+    "file_hash": "60ccaebdc2b24d85bd7f02b49879b0bfdbb6ae478a2411672052b7097f6f4ff1",
+    "upload_date": "2026-11-21T20:16:14.501125+00:00",
+    "format": "txt",
+    "num_chunks": 9
+  }
+}

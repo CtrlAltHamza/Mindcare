@@ -1,0 +1,13 @@
+numpy
+scipy
+scikit-learn
+jiwer
+pytest
+librosa
+soundfile
+opencv-python-headless
+pillow
+flask
+flask-cors
+python-dotenv
+joblib

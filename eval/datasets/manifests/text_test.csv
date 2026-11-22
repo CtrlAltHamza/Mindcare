@@ -1,0 +1,13 @@
+id,input,label,split
+txt_00,I feel completely drained and hopeless about my semester grades.,sad,test
+txt_01,"Everything feels heavy lately, I have no energy to get out of bed.",sad,test
+txt_02,"Mujhe bohot udaasi mehsoos ho rahi hai, kuch acha nahi lag raha.",sad,test
+txt_03,My heart won't stop racing before tomorrow's viva and I can't breathe.,anxious,test
+txt_04,I am constantly worrying about failing my final year project.,anxious,test
+txt_05,Bohat ghabrahat aur tension ho rahi hai exams ki wajah se.,anxious,test
+txt_06,I am furious that nobody listens when I ask for help at home.,angry,test
+txt_07,This unfair grading policy makes me so frustrated and mad.,angry,test
+txt_08,I finally passed my defense and feel so relieved and grateful!,happy,test
+txt_09,"Had a peaceful walk on campus with friends today, feeling great.",happy,test
+txt_10,Attended my morning lecture and completed my lab assignment on time.,normal,test
+txt_11,Just reviewing notes in the library before heading back to the hostel.,normal,test

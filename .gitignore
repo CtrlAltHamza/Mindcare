@@ -1,0 +1,83 @@
+# =========================
+# Python & Virtual Envs
+# =========================
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# =========================
+# Node / React Frontend
+# =========================
+mindcarewebapp/node_modules/
+mindcarewebapp/build/
+node_modules/
+build/
+dist/
+.eslintcache
+npm-debug.log*
+yarn-error.log*
+
+# =========================
+# Datasets, Media & HF Cache
+# =========================
+uploads/
+hf_cache/
+.cache/
+*.mp4
+*.wav
+*.mp3
+*.webm
+*.zip
+*.tar.gz
+data/*.csv
+!eval/datasets/manifests/*.csv
+
+# =========================
+# Large Model Weights & Checkpoints (>100MB GitHub Limit)
+# =========================
+models/
+mp_models/
+*.safetensors
+*.pt
+*.pth
+*.bin
+*.onnx
+*.h5
+*.tflite
+*.task
+*.pkl
+
+# Keep lightweight calibrated Urdu SER probe (120 KB) & model plots
+!models/
+!models/audio/
+!models/audio/urdu_ser_probe.joblib
+!models/*.png
+
+# =========================
+# Local Databases, Logs & Secrets
+# =========================
+*.db
+*.sqlite
+*.sqlite3
+logs/
+*.log
+.env
+.env.local
+.env.*.local
+
+# =========================
+# OS, IDE & Clutter
+# =========================
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+_archive/
+New folder/

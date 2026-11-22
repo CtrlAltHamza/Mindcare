@@ -1,0 +1,164 @@
+{
+  "module": "vision",
+  "split": "L1",
+  "name": "vit_v1",
+  "timestamp_utc": "20261120-145534",
+  "git_commit": "no-git",
+  "manifest": "eval/datasets/manifests/vision_test.csv",
+  "manifest_hash": "bd5e0b2d09c66d09",
+  "seed": 42,
+  "data_split": "test",
+  "labels": [
+    "anger",
+    "disgust",
+    "fear",
+    "happy",
+    "neutral",
+    "sad",
+    "surprise"
+  ],
+  "metrics": {
+    "n": 37,
+    "answered": 18,
+    "coverage": 0.4865,
+    "macro_f1_strict": 0.3592,
+    "accuracy_strict": 0.3514,
+    "macro_f1_answered": 0.5875,
+    "accuracy_answered": 0.7222,
+    "per_class": {
+      "anger": {
+        "precision": 0.625,
+        "recall": 1.0,
+        "f1": 0.7692,
+        "support": 5
+      },
+      "disgust": {
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "support": 0
+      },
+      "fear": {
+        "precision": 0.5,
+        "recall": 0.3333,
+        "f1": 0.4,
+        "support": 3
+      },
+      "happy": {
+        "precision": 1.0,
+        "recall": 0.6667,
+        "f1": 0.8,
+        "support": 3
+      },
+      "neutral": {
+        "precision": 1.0,
+        "recall": 0.8,
+        "f1": 0.8889,
+        "support": 5
+      },
+      "sad": {
+        "precision": 0.5,
+        "recall": 1.0,
+        "f1": 0.6667,
+        "support": 1
+      },
+      "surprise": {
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "support": 1
+      }
+    },
+    "confusion_matrix": [
+      [
+        5,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        2,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        1,
+        0,
+        0,
+        2,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        4,
+        1,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0
+      ],
+      [
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0
+      ]
+    ],
+    "confusion_labels": [
+      "anger",
+      "disgust",
+      "fear",
+      "happy",
+      "neutral",
+      "sad",
+      "surprise"
+    ],
+    "macro_f1_answered_ci95": [
+      0.3839,
+      0.8697
+    ],
+    "ece": 0.3991,
+    "abstention_policy": {
+      "threshold": 1.0,
+      "coverage": 0.0,
+      "accuracy": NaN,
+      "target": 0.9,
+      "reachable": false
+    },
+    "latency": {
+      "mean_ms": 5054.6,
+      "p50_ms": 1560.4,
+      "p95_ms": 6561.3
+    }
+  }
+}
