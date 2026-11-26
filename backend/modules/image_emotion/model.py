@@ -16,6 +16,7 @@ ROOT CAUSES FIXED HERE
    crop. Use debug_classify() to see logits vs probabilities when confidences look "all 0.5" or "all 0.99".
 """
 import logging
+import math
 import os
 import threading
 from typing import Dict, List, Optional, Tuple
@@ -129,16 +130,98 @@ def preprocess_crop(crop_bgr: np.ndarray) -> Image.Image:
     return Image.fromarray(rgb).resize((s, s), Image.BILINEAR)
 
 
-def _forward(pils: List[Image.Image]) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """-> (pixel_values np, logits np, probs np) all in CHECKPOINT label order."""
+def smooth_emotion_sequence(
+    frame_probs: List[dict[str, float]],
+    alpha: float = 0.65,
+) -> dict[str, float]:
+    """Return the final EMA-smoothed probabilities for an ordered frame sequence."""
+    if not 0.0 <= alpha <= 1.0:
+        raise ValueError("alpha must be between 0 and 1.")
+    if not frame_probs:
+        return {}
+
+    labels = list(frame_probs[0])
+    labels.extend(
+        label
+        for frame in frame_probs[1:]
+        for label in frame
+        if label not in labels
+    )
+    smoothed = {label: float(frame_probs[0].get(label, 0.0)) for label in labels}
+    for frame in frame_probs[1:]:
+        for label in labels:
+            smoothed[label] = (
+                alpha * float(frame.get(label, 0.0))
+                + (1.0 - alpha) * smoothed[label]
+            )
+    return smoothed
+
+
+def _attention_regions(
+    attentions,
+) -> Optional[List[Optional[dict[str, float]]]]:
+    """Convert last-layer CLS attention into normalized anatomical-band energy."""
+    if not attentions:
+        return None
+    last_layer = attentions[-1]
+    if hasattr(last_layer, "detach"):
+        last_layer = last_layer.detach().cpu().numpy()
+    values = np.asarray(last_layer)
+    if values.ndim != 4 or values.shape[-1] != values.shape[-2]:
+        return None
+
+    patch_count = values.shape[-1] - 1
+    grid_size = math.isqrt(patch_count)
+    if grid_size * grid_size != patch_count:
+        return None
+
+    patch_attention = values.mean(axis=1)[:, 0, 1:]
+    patch_attention = patch_attention.reshape(-1, grid_size, grid_size)
+    patch_centers_y = (np.arange(grid_size) + 0.5) / grid_size
+    bands = (
+        ("brows_forehead", patch_centers_y < 0.35),
+        ("eyes", (patch_centers_y >= 0.35) & (patch_centers_y < 0.65)),
+        ("mouth_jaw", patch_centers_y >= 0.65),
+    )
+    results = []
+    for frame_map in patch_attention:
+        total = float(np.sum(frame_map))
+        if not math.isfinite(total) or total <= 0.0:
+            results.append(None)
+            continue
+        regions = {
+            name: round(float(np.sum(frame_map[mask, :])) / total, 4)
+            for name, mask in bands
+        }
+        results.append(regions)
+    return results
+
+
+def _forward(
+    pils: List[Image.Image],
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, Optional[Tuple]]:
+    """-> (pixel_values, logits, probs, attentions) in checkpoint label order."""
     import torch
     model, processor, device = get_model_and_processor()
     inputs = processor(images=pils, return_tensors="pt")
     px = inputs["pixel_values"]
     with torch.no_grad():
-        logits = model(pixel_values=px.to(device)).logits
+        try:
+            outputs = model(pixel_values=px.to(device), output_attentions=True)
+        except (TypeError, ValueError, RuntimeError) as exc:
+            message = str(exc).lower()
+            if "attention" not in message:
+                raise
+            logger.debug("Model does not support output_attentions; using logits-only inference: %s", exc)
+            outputs = model(pixel_values=px.to(device))
+        logits = outputs.logits
         probs = torch.softmax(logits / EMOTION_TEMPERATURE, dim=-1)
-    return px.numpy(), logits.cpu().numpy(), probs.cpu().numpy()
+    return (
+        px.numpy(),
+        logits.cpu().numpy(),
+        probs.cpu().numpy(),
+        getattr(outputs, "attentions", None),
+    )
 
 
 def _to_canonical(probs_model_order: np.ndarray) -> np.ndarray:
@@ -151,6 +234,31 @@ def _to_canonical(probs_model_order: np.ndarray) -> np.ndarray:
     return out / np.where(s > 0, s, 1.0)
 
 
+def _transfer_surprise_to_happy(row: np.ndarray, aus: dict) -> None:
+    """Reallocate surprise probability for an open-mouth smile without shock widening."""
+    try:
+        surprise_idx = EMOTION_LABELS.index("surprise")
+        happy_idx = EMOTION_LABELS.index("happy")
+        au12 = float(aus.get("AU12", 0.0))
+        au25 = float(aus.get("AU25", 0.0))
+        brow_widening = (
+            float(aus.get("AU01", 0.0)) + float(aus.get("AU02", 0.0))
+        ) / 2.0
+    except (TypeError, ValueError):
+        return
+
+    top_two = np.argsort(-row)[:2]
+    if (
+        surprise_idx in top_two
+        and au12 >= 0.55
+        and au25 >= 0.30
+        and 0.20 <= brow_widening <= 0.65
+    ):
+        transferred = float(row[surprise_idx]) * 0.60
+        row[surprise_idx] -= transferred
+        row[happy_idx] += transferred
+
+
 def classify_faces_batch(face_crops_bgr: List[np.ndarray]) -> List[dict]:
     """
     One result per crop (order preserved):
@@ -160,17 +268,23 @@ def classify_faces_batch(face_crops_bgr: List[np.ndarray]) -> List[dict]:
         return []
     get_model_and_processor()
     pils = [preprocess_crop(c) for c in face_crops_bgr]
-    _, _, p = _forward(pils)
+    _, _, p, attentions = _forward(pils)
+    attention_regions = _attention_regions(attentions)
     if USE_TTA_FLIP:                                            # average PROBABILITIES of original + mirrored crop
-        _, _, pf = _forward([im.transpose(Image.FLIP_LEFT_RIGHT) for im in pils])
+        _, _, pf, _ = _forward([im.transpose(Image.FLIP_LEFT_RIGHT) for im in pils])
         p = (p + pf) / 2.0
     canon = _to_canonical(p)
     results = []
     for row in canon:
+        if EMOTION_LABELS.index("surprise") in np.argsort(-row)[:2]:
+            from .au_detector import get_geometric_au_proxies
+            geometry = get_geometric_au_proxies(face_crops_bgr[len(results)], assume_face=True)
+            _transfer_surprise_to_happy(row, (geometry.get("aus") or {}) if geometry else {})
         order = np.argsort(-row)
         probs = {EMOTION_LABELS[i]: round(float(row[i]), 4) for i in range(len(EMOTION_LABELS))}
         top = EMOTION_LABELS[int(order[0])]
         results.append({"emotion": top, "confidence": probs[top], "probabilities": probs,
+                        "attention_regions": attention_regions[len(results)] if attention_regions else None,
                         "top3": [[EMOTION_LABELS[int(i)], round(float(row[i]), 4)] for i in order[:3]]})
     return results
 
@@ -179,7 +293,7 @@ def debug_classify(face_crop_bgr: np.ndarray, verbose: bool = True) -> dict:
     """Prints everything needed to diagnose wrong labels / odd confidences for ONE face crop."""
     model, processor, _ = get_model_and_processor()
     pil = preprocess_crop(face_crop_bgr)
-    px, logits, probs = _forward([pil])
+    px, logits, probs, _ = _forward([pil])
     canon = _to_canonical(probs)[0]
     id2label = model.config.id2label
     info = {

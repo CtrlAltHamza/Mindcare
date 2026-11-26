@@ -13,14 +13,216 @@ Handles:
 """
 from __future__ import annotations
 
+import json
 import logging
+import os
 import re
+import threading
 import unicodedata
 from collections import Counter
 from typing import Dict, List, Optional, Tuple, Any
 import numpy as np
 
 logger = logging.getLogger("mindcare.text.urdu_sentiment")
+
+_XLMR_URDU_LOCK = threading.Lock()
+_XLMR_URDU_LOADED = False
+_XLMR_URDU: Optional[Dict[str, Any]] = None
+_XLMR_URDU_LABELS = ["normal", "happy", "sad", "angry", "frustrated", "anxious"]
+_XAI_STOPWORDS = {
+    "a", "an", "the", "is", "am", "are", "was", "were", "and", "or", "to", "of",
+    "in", "on", "at", "for", "with", "i", "me", "my", "you", "we", "they", "hai",
+    "hain", "ho", "hoon", "hun", "tha", "thi", "the", "mein", "main", "ka", "ki", "ke", "ko",
+    "se", "par", "اور", "میں", "ہے", "ہیں", "کا", "کی", "کے", "کو", "سے", "پر",
+}
+_XAI_WORD_RE = re.compile(r"[A-Za-z0-9']+|[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]+")
+_CONTRASTIVE_MARKERS = {"but", "however", "although", "yet", "مگر", "لیکن", "magar", "lekin"}
+
+
+def _get_xlmr_urdu() -> Optional[Dict[str, Any]]:
+    """Load the local Urdu XLM-R model once, without network access."""
+    global _XLMR_URDU_LOADED, _XLMR_URDU
+    if _XLMR_URDU_LOADED:
+        return _XLMR_URDU
+
+    with _XLMR_URDU_LOCK:
+        if _XLMR_URDU_LOADED:
+            return _XLMR_URDU
+
+        candidates = [
+            os.environ.get("MINDCARE_URDU_XLMR_DIR"),
+            os.path.join(os.getcwd(), "models", "text_xlmr"),
+            os.path.join(os.getcwd(), "..", "models", "text_xlmr"),
+            os.path.join(os.path.dirname(__file__), "..", "..", "..", "models", "text_xlmr"),
+        ]
+        model_dir = next(
+            (os.path.abspath(path) for path in candidates
+             if path and os.path.isfile(os.path.join(path, "config.json"))),
+            None,
+        )
+        if model_dir:
+            try:
+                import torch
+                from transformers import AutoModelForSequenceClassification, AutoTokenizer
+
+                tokenizer = AutoTokenizer.from_pretrained(model_dir, local_files_only=True)
+                model = AutoModelForSequenceClassification.from_pretrained(
+                    model_dir, local_files_only=True
+                ).to("cpu").eval()
+
+                temperature = 1.0
+                calibration_path = os.path.join(model_dir, "calibration.json")
+                if os.path.isfile(calibration_path):
+                    try:
+                        with open(calibration_path, "r", encoding="utf-8") as calibration_file:
+                            temperature = float(json.load(calibration_file).get("temperature", 1.0))
+                        if not np.isfinite(temperature) or temperature <= 0:
+                            temperature = 1.0
+                    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+                        temperature = 1.0
+
+                id2label = model.config.id2label
+                labels = [
+                    str(id2label.get(index, id2label.get(str(index), ""))).lower()
+                    for index in range(len(id2label))
+                ]
+                if len(labels) != len(_XLMR_URDU_LABELS) or set(labels) != set(_XLMR_URDU_LABELS):
+                    labels = _XLMR_URDU_LABELS
+                _XLMR_URDU = {
+                    "tokenizer": tokenizer,
+                    "model": model,
+                    "temperature": temperature,
+                    "labels": labels,
+                    "torch": torch,
+                }
+            except Exception:
+                _XLMR_URDU = None
+
+        _XLMR_URDU_LOADED = True
+        return _XLMR_URDU
+
+
+def _compute_word_attributions(
+    text: str, base_probs: Dict[str, float], target_emotion: str
+) -> Dict[str, List[Dict[str, Any]]]:
+    """Estimate token impacts with one batched model pass and Urdu/Roman-Urdu cues."""
+    matches = list(_XAI_WORD_RE.finditer(text))
+    words = [match.group(0) for match in matches]
+    if not words:
+        return {"attended_words": [], "discarded_words": []}
+
+    lowered = [word.lower() for word in words]
+    contrast_at = next(
+        (index for index, word in enumerate(lowered) if word in _CONTRASTIVE_MARKERS),
+        None,
+    )
+    lexical_scores = [0.0] * len(words)
+    negated_cues = set()
+    is_script = bool(_URDU_SCRIPT_RE.search(text))
+    lexicon_key = "urdu" if is_script else "roman"
+
+    for emotion, lexicon in URDU_LEXICON.items():
+        for cue in lexicon[lexicon_key]:
+            sequence = (
+                cue.split()
+                if is_script
+                else re.findall(r"[a-zA-Z']+", cue.lower())
+            )
+            sequence = [part.lower() for part in sequence]
+            if not sequence:
+                continue
+            for start in range(len(words) - len(sequence) + 1):
+                if lowered[start:start + len(sequence)] != sequence:
+                    continue
+                context_start = max(0, start - 3)
+                context_end = min(len(words), start + len(sequence) + 3)
+                negated = any(
+                    lowered[index] in URDU_NEGATORS
+                    for index in range(context_start, context_end)
+                    if not start <= index < start + len(sequence)
+                )
+                if negated and emotion == "happy":
+                    negated_cues.update(range(start, start + len(sequence)))
+                if negated and emotion in ("sad", "angry", "anxious"):
+                    cue_target = "normal"
+                elif negated and emotion == "happy":
+                    cue_target = "sad"
+                else:
+                    cue_target = emotion
+                cue_weight = 2.5 if len(sequence) > 1 else 1.0
+                signed_weight = cue_weight if cue_target == target_emotion else -cue_weight * 0.5
+                for index in range(start, start + len(sequence)):
+                    lexical_scores[index] += signed_weight / len(sequence)
+
+    model_deltas = [None] * len(words)
+    xlmr = _XLMR_URDU if _XLMR_URDU_LOADED else None
+    if xlmr is not None:
+        eligible = [
+            index for index, word in enumerate(lowered)
+            if word not in _XAI_STOPWORDS and word not in _CONTRASTIVE_MARKERS
+        ]
+        eligible = sorted(
+            eligible, key=lambda index: abs(lexical_scores[index]), reverse=True
+        )[:1]
+        if eligible:
+            mask_token = xlmr["tokenizer"].mask_token or " "
+            variants = [
+                text[:matches[index].start()] + mask_token + text[matches[index].end():]
+                for index in eligible
+            ]
+            try:
+                encoded = xlmr["tokenizer"](
+                    variants, return_tensors="pt", padding=True, truncation=True, max_length=512
+                )
+                with xlmr["torch"].inference_mode():
+                    logits = xlmr["model"](**encoded).logits
+                    probabilities = xlmr["torch"].softmax(
+                        logits / xlmr["temperature"], dim=-1
+                    ).detach().cpu().tolist()
+                baseline = float(base_probs.get(target_emotion, 0.0))
+                target_index = xlmr["labels"].index(target_emotion)
+                for index, row in zip(eligible, probabilities):
+                    model_deltas[index] = baseline - float(row[target_index])
+            except Exception as exc:
+                logger.warning("Batched Urdu word attribution failed; using lexicon cues: %s", exc)
+
+    aggregated = {}
+    discarded = []
+    seen_discarded = set()
+    for index, word in enumerate(words):
+        lexical_delta = float(np.tanh(lexical_scores[index] / 2.0) * 0.08)
+        model_delta = model_deltas[index]
+        delta = lexical_delta if model_delta is None else 0.75 * model_delta + lexical_delta
+        if contrast_at is not None and index < contrast_at:
+            delta *= 0.5
+            reason = "pre_contrastive_mask"
+            key = (word, reason)
+            if key not in seen_discarded:
+                discarded.append({"word": word, "reason": reason})
+                seen_discarded.add(key)
+        if index in negated_cues:
+            key = (word, "negation_flipped")
+            if key not in seen_discarded:
+                discarded.append({"word": word, "reason": "negation_flipped"})
+                seen_discarded.add(key)
+        if word.lower() in _XAI_STOPWORDS and abs(delta) < 0.01:
+            key = (word, "stopword_neutral")
+            if key not in seen_discarded:
+                discarded.append({"word": word, "reason": "stopword_neutral"})
+                seen_discarded.add(key)
+        aggregated[word] = aggregated.get(word, 0.0) + delta
+
+    attended = [
+        {
+            "word": word,
+            "weight": round(weight, 4),
+            "role": "amplifies" if weight > 0 else "opposes",
+        }
+        for word, weight in sorted(aggregated.items(), key=lambda item: abs(item[1]), reverse=True)
+        if abs(weight) >= 0.0001
+    ][:6]
+    return {"attended_words": attended, "discarded_words": discarded}
+
 
 # ── Character & Script Patterns ──────────────────────────────────────────────
 _URDU_SCRIPT_RE = re.compile(r"[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]")
@@ -29,9 +231,11 @@ _ROMAN_URDU_MARKERS = {
     "mein", "main", "mujhe", "mera", "meri", "mere", "hum", "humein", "hamara",
     "hai", "hain", "tha", "thi", "the", "nahi", "nahin", "nhi", "bohat", "boht",
     "bht", "bohot", "zyada", "zada", "kam", "kuch", "koi", "dil", "dimagh",
-    "udaas", "udasi", "khush", "khushi", "pareshan", "pareshani", "gussa",
+    "udaas", "toota hua", "udasi", "khush", "khushi", "pareshan", "pareshani", "gussa",
     "darr", "khauf", "dard", "takleef", "rona", "roti", "aansu", "sukoon",
     "khatam", "zindagi", "marna", "jeena", "theek", "acha", "bura", "yar",
+    "ma", "hu", "chahta", "chahti", "chalaang", "ghar", "kya", "karunga",
+    "gayi", "gaya", "neend",
 }
 
 _URDU_VARIANTS = {
@@ -88,12 +292,14 @@ URDU_LEXICON = {
             "خوش", "خوشی", "خوشگوار", "مسکرا", "مسکراہٹ", "شکر", "الحمدللہ", "بہترین",
             "اچھا", "عمدہ", "شاندار", "سکون", "راحت", "امید", "محبت", "پیار", "کامیاب",
             "کامیابی", "اطمینان", "مبارک", "دلکش", "پرسکون", "خوشحال", "زندہ دل", "فخر",
-            "لطف", "خوبصورت", "شادمانی", "تسلی", "جشن", "حوصلہ", "روشنی"
+            "لطف", "خوبصورت", "شادمانی", "تسلی", "جشن", "حوصلہ", "روشنی",
+            "سکون ملا", "مزہ آیا", "بہت مزہ"
         },
         "roman": {
             "khush", "khushi", "sukoon", "behtareen", "acha", "achha", "shukar",
             "alhamdulillah", "umeed", "pyar", "kamiyab", "rahat", "mutmain", "enjoy",
-            "hansi", "muskurahat", "proud", "shandar", "pyara", "khoobsurat"
+            "hansi", "muskurahat", "proud", "shandar", "pyara", "khoobsurat",
+            "approve", "achha aaya", "maza aaya", "sukoon mila"
         }
     },
     "sad": {
@@ -108,18 +314,20 @@ URDU_LEXICON = {
             "udaas", "udasi", "gham", "ghamgeen", "rona", "roti", "rota", "aansu",
             "tanha", "tanhai", "akela", "akeli", "mayoos", "mayoosi", "takleef", "dard",
             "bekaar", "bojh", "khali", "afsurda", "barbaad", "toot", "sad", "depression",
-            "depressed", "bebas", "mehroom", "zulm", "bechain"
+            "depressed", "bebasi", "mehroom", "bechain"
         }
     },
     "angry": {
         "urdu": {
-            "غصہ", "غصے", "نفرت", "برا", "بدمزاج", "چیخ", "جھگڑا", "لڑائی", "مارنا", "تنگ",
+            "غصہ", "غصے", "نفرت", "برا", "بدمزاج", "چیخ", "جھگڑا", "لڑائی", "مارنا",
             "بیزار", "پاگل", "خباثت", "سخت", "برہم", "اشتعال", "دشمنی", "ناراض", "ناراضگی",
-            "بدلہ", "دھمکی", "ناراضگی", "حسد", "جلن", "کینہ", "بغض"
+            "بدلہ", "دھمکی", "ناراضگی", "حسد", "جلن", "کینہ", "بغض",
+            "ناانصافی", "ظلم", "بدتمیزی", "شدید غصہ", "غصہ آ"
         },
         "roman": {
-            "gussa", "gusse", "nafrat", "bura", "larai", "tang", "bizaar", "pagal",
-            "naraaz", "narazgi", "cheekh", "dushmani", "badla", "irritate", "hate"
+            "gussa", "gusse", "nafrat", "bura", "larai", "bizaar", "pagal",
+            "naraaz", "narazgi", "cheekh", "dushmani", "badla", "irritate", "hate",
+            "ghussa", "na-insafi", "zulm", "badtameezi"
         }
     },
     "anxious": {
@@ -130,17 +338,20 @@ URDU_LEXICON = {
         },
         "roman": {
             "pareshan", "pareshani", "khauf", "darr", "ghabrahat", "bechaini", "fakar",
-            "tension", "soch", "overthinking", "stress", "panic", "dar", "khof", "dhadkan"
+            "tension", "soch", "overthinking", "stress", "panic", "dar", "khof", "dhadkan",
+            "pressure"
         }
     },
     "frustrated": {
         "urdu": {
-            "الجھن", "تھک گیا", "تھک گئی", "اکتاہٹ", "بےبس", "عاجز", "بیوس", "پھنس گیا",
-            "بیزار", "بے بس", "ناکام", "رکاوٹ", "مسئلہ"
+            "الجھن", "رکاوٹیں", "سمجھ نہیں آتا", "سمجھ نہیں آ رہا", "تھک گیا", "تھک گئی", "اکتاہٹ", "بےبس", "عاجز", "بیوس", "پھنس گیا",
+            "بیزار", "بے بس", "ناکام", "رکاوٹ", "مسئلہ", "تنگ", "تنگ آ", "نہیں چل رہا",
+            "مجبور"
         },
         "roman": {
             "uljhan", "thak gaya", "thak gayi", "bebas", "aajiz", "frustrate", "fas gaya",
-            "tang agaya", "tang a gayi", "thak"
+            "tang agaya", "tang a gayi", "thak", "atak", "dimagh kharab", "tang aa",
+            "tang", "koi faida nahi"
         }
     },
     "normal": {
@@ -165,19 +376,22 @@ URDU_INTENSIFIERS = {
 }
 
 
-def is_urdu_text(text: str) -> bool:
+def is_urdu_or_roman_urdu(text: str) -> bool:
     """True if text contains Urdu Arabic-script characters or distinct Roman Urdu words."""
     if not text or not isinstance(text, str):
         return False
-    # Check script
     if _URDU_SCRIPT_RE.search(text):
         return True
-    # Check Roman Urdu keywords
     words = re.findall(r"\b[a-zA-Z]+\b", text.lower())
     if not words:
         return False
     urdu_word_count = sum(1 for w in words if w in _ROMAN_URDU_MARKERS)
     return urdu_word_count >= 2 or (len(words) <= 3 and urdu_word_count >= 1)
+
+
+def is_urdu_text(text: str) -> bool:
+    """Backward-compatible language-detection entry point."""
+    return is_urdu_or_roman_urdu(text)
 
 
 def normalize_urdu_script(text: str) -> str:
@@ -241,8 +455,24 @@ def analyze_urdu_sentiment(text: str) -> Dict[str, Any]:
 
     # Score emotions with negation & intensifier context
     scores: Counter = Counter()
+    negation_flipped = False
     for emo in URDU_LEXICON:
         scores[emo] = 0.1  # baseline smoothing
+
+    cue_sequences = {
+        emotion: [
+            (
+                cue,
+                tuple(cue.split()) if is_script else tuple(re.findall(r"\b[a-zA-Z']+\b", cue.lower())),
+            )
+            for cue in lex_dict["urdu" if is_script else "roman"]
+        ]
+        for emotion, lex_dict in URDU_LEXICON.items()
+    }
+    poetic_sadness_cues = {
+        "دل ٹوٹ", "تاریکی", "اندھیرا", "خالی", "بے رونق"
+    } if is_script else {"toot", "khali", "andhera"}
+    poetic_sadness = False
 
     total_tokens = max(1, len(tokens))
     for i, tok in enumerate(tokens):
@@ -254,17 +484,32 @@ def analyze_urdu_sentiment(text: str) -> Dict[str, Any]:
         weight = 2.0 if has_intensifier else 1.2
 
         for emo, lex_dict in URDU_LEXICON.items():
-            vocab = lex_dict["urdu"] if is_script else lex_dict["roman"]
-            if tok in vocab:
-                if has_negator:
+            cue_matches = [
+                cue for cue, sequence in cue_sequences[emo]
+                if sequence and tuple(tokens[i:i + len(sequence)]) == sequence
+            ]
+            if cue_matches:
+                cue_weight = weight * (
+                    2.5 if any(
+                        len(sequence) > 1 and cue in cue_matches
+                        for cue, sequence in cue_sequences[emo]
+                    ) else 1.0
+                )
+                if emo == "sad" and poetic_sadness_cues.intersection(cue_matches):
+                    poetic_sadness = True
+                negated_frustration_phrase = emo == "frustrated" and any(
+                    set(cue.split()) & URDU_NEGATORS for cue in cue_matches
+                )
+                if has_negator and not negated_frustration_phrase:
                     if emo == "happy":
-                        scores["sad"] += weight * 1.5
-                        scores["anxious"] += weight * 0.8
+                        negation_flipped = True
+                        scores["sad"] += cue_weight * 1.5
+                        scores["anxious"] += cue_weight * 0.8
                     elif emo in ("sad", "angry", "anxious"):
-                        scores["normal"] += weight * 1.2
+                        scores["normal"] += cue_weight * 1.2
                         scores[emo] = max(0.0, scores[emo] - 0.5)
                 else:
-                    scores[emo] += weight
+                    scores[emo] += cue_weight
 
     # If safety triggered, heavily elevate sad/depression
     if is_urgent:
@@ -276,10 +521,144 @@ def analyze_urdu_sentiment(text: str) -> Dict[str, Any]:
     raw_vals = np.array([scores[e] for e in all_emotions], dtype=np.float64)
     exp_vals = np.exp(raw_vals - np.max(raw_vals))
     probs = exp_vals / np.sum(exp_vals)
-    prob_dict = {e: round(float(p), 4) for e, p in zip(all_emotions, probs)}
+    rule_probs = {e: float(p) for e, p in zip(all_emotions, probs)}
+    prob_dict = {e: round(p, 4) for e, p in rule_probs.items()}
+    rule_top = max(rule_probs, key=rule_probs.get)
+    has_rule_cue = max(
+        rule_probs[emotion]
+        for emotion in ("happy", "sad", "angry", "frustrated", "anxious")
+    ) > rule_probs["normal"] + 0.08
 
     selected_emotion = max(prob_dict, key=prob_dict.get)
     confidence = prob_dict[selected_emotion]
+    urdu_model_used = "urdu-lexicon-rules"
+    model_probs = None
+    temperature = 1.0
+    fusion_branch = "lexicon_rules"
+    if is_urgent:
+        fusion_branch = "urgent_safety_rules"
+
+    if not is_urgent:
+        xlmr = _get_xlmr_urdu()
+        if xlmr is not None:
+            try:
+                temperature = float(xlmr["temperature"])
+                inputs = xlmr["tokenizer"](
+                    raw, return_tensors="pt", truncation=True, max_length=512
+                )
+                with xlmr["torch"].inference_mode():
+                    logits = xlmr["model"](**inputs).logits
+                    xlmr_probs = xlmr["torch"].softmax(
+                        logits / temperature, dim=-1
+                    ).squeeze(0).detach().cpu().tolist()
+
+                model_probs = {
+                    emotion: float(xlmr_probs[xlmr["labels"].index(emotion)])
+                    for emotion in all_emotions
+                }
+                raw_xlmr_probs = dict(model_probs)
+                poetic_sadness = poetic_sadness and (
+                    rule_top == "sad" or model_probs["sad"] >= 0.90
+                )
+
+                if negation_flipped or poetic_sadness:
+                    fusion_branch = "negation_or_poetic_fusion"
+                    blended = {
+                        emotion: 0.55 * rule_probs[emotion] + 0.45 * model_probs[emotion]
+                        for emotion in all_emotions
+                    }
+                    blended["sad"] = max(
+                        blended["sad"],
+                        max(blended[emotion] for emotion in all_emotions if emotion != "sad")
+                        + 0.01,
+                    )
+                elif not has_rule_cue:
+                    confident_non_sad = max(
+                        model_probs[emotion]
+                        for emotion in all_emotions if emotion != "sad"
+                    ) >= 0.85
+                    rule_weight = 0.20 if confident_non_sad else 0.80
+                    fusion_branch = (
+                        "model_dominant_without_rule_cue"
+                        if confident_non_sad else "rule_dominant_without_rule_cue"
+                    )
+                    blended = {
+                        emotion: rule_weight * rule_probs[emotion]
+                        + (1.0 - rule_weight) * model_probs[emotion]
+                        for emotion in all_emotions
+                    }
+                    if not confident_non_sad and rule_top == "normal":
+                        blended["normal"] = max(
+                            blended["normal"],
+                            max(blended[emotion] for emotion in all_emotions if emotion != "normal")
+                            + 1e-6,
+                        )
+                elif rule_top in ("angry", "frustrated", "anxious"):
+                    fusion_branch = "negative_class_rebalanced"
+                    negative_classes = ("sad", "angry", "frustrated", "anxious")
+                    negative_total = sum(rule_probs[emotion] for emotion in negative_classes)
+                    adjusted_model_probs = dict(model_probs)
+                    sad_mass = adjusted_model_probs["sad"]
+                    for emotion in negative_classes:
+                        adjusted_model_probs[emotion] = (
+                            adjusted_model_probs[emotion]
+                            - (sad_mass if emotion == "sad" else 0.0)
+                            + sad_mass * rule_probs[emotion] / negative_total
+                        )
+                    blended = {
+                        emotion: 0.45 * adjusted_model_probs[emotion]
+                        + 0.55 * rule_probs[emotion]
+                        for emotion in all_emotions
+                    }
+                elif rule_top == "happy" and not negation_flipped:
+                    fusion_branch = "happy_rule_fusion"
+                    blended = {
+                        emotion: 0.60 * rule_probs[emotion] + 0.40 * model_probs[emotion]
+                        for emotion in all_emotions
+                    }
+                else:
+                    fusion_branch = "balanced_rule_model_fusion"
+                    blended = {
+                        emotion: 0.55 * rule_probs[emotion] + 0.45 * model_probs[emotion]
+                        for emotion in all_emotions
+                    }
+                total = sum(blended.values())
+                prob_dict = {
+                    emotion: round(probability / total, 4)
+                    for emotion, probability in blended.items()
+                }
+                selected_emotion = max(prob_dict, key=prob_dict.get)
+                confidence = prob_dict[selected_emotion]
+                urdu_model_used = "xlm-roberta-urdu+rules"
+            except Exception as exc:
+                model_probs = None
+                temperature = 1.0
+                raw_xlmr_probs = None
+                fusion_branch = "lexicon_rules_after_model_error"
+                logger.warning("Urdu XLM-R inference failed; using lexicon rules: %s", exc)
+        else:
+            raw_xlmr_probs = None
+    else:
+        raw_xlmr_probs = None
+
+    attribution_base = model_probs if model_probs is not None else prob_dict
+    word_attributions = _compute_word_attributions(
+        raw, attribution_base, selected_emotion
+    )
+    explainability = {
+        **word_attributions,
+        "confidence_trace": {
+            "raw_xlmr_probs": (
+                {emotion: round(value, 4) for emotion, value in raw_xlmr_probs.items()}
+                if raw_xlmr_probs is not None else None
+            ),
+            "temperature": temperature,
+            "rule_probs": {emotion: round(value, 4) for emotion, value in rule_probs.items()},
+            "fusion_branch": fusion_branch,
+            "final_probs": dict(prob_dict),
+            "final_confidence": confidence,
+        },
+    }
 
     # Map sentiment polarity
     pos_score = prob_dict["happy"]
@@ -409,5 +788,7 @@ def analyze_urdu_sentiment(text: str) -> Dict[str, Any]:
         "safety_notice": safety_notice,
         "recommendations": recs,
         "model_used": "Urdu NLP Multilingual Emotion Engine",
+        "urdu_model_used": urdu_model_used,
+        "explainability": explainability,
         "is_urdu": True,
     }

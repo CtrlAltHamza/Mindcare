@@ -58,7 +58,7 @@ def test_padded_crop_matches_training_padding():
     assert crop_face_padded(img, FaceBox(0, 0, 50, 50, 0.9), 0.15).shape[:2] == (58, 58)   # clamped at the border
 
 
-def test_image_pipeline_with_fake_detector_and_classifier():
+def test_image_pipeline_with_fake_detector_and_classifier(monkeypatch):
     import modules.image_emotion.model as M
     import modules.image_emotion.predictor as P
     from modules.image_emotion.config import EMOTION_LABELS
@@ -69,14 +69,190 @@ def test_image_pipeline_with_fake_detector_and_classifier():
     class FakeDet:
         def detect(self, im): return [FaceBox(80, 80, 140, 140, 0.9)]
         def backend_name(self): return "fake"
-    P._get_detector = lambda: FakeDet()
+    monkeypatch.setattr(P, "_get_detector", lambda: FakeDet())
     probs = {l: (0.9 if l == "happy" else 0.1 / 6) for l in EMOTION_LABELS}
-    M.classify_faces_batch = lambda crops: [{"emotion": "happy", "confidence": 0.9, "probabilities": probs, "top3": []} for _ in crops]
-    import sys as _s
-    _s.modules["modules.image_emotion.model"].classify_faces_batch = M.classify_faces_batch
+    monkeypatch.setattr(
+        M, "classify_faces_batch",
+        lambda crops: [{"emotion": "happy", "confidence": 0.9, "probabilities": probs, "top3": []}
+                       for _ in crops],
+    )
     out = P._predict_from_bgr(img)
     assert out["face_detected"] and out["emotion"] == "happy" and out["confidence"] == 0.9, out
     assert set(out["probabilities"]) == set(EMOTION_LABELS)
+
+
+def test_image_low_emotion_confidence_keeps_landmark_indicators(monkeypatch):
+    import modules.image_emotion.model as M
+    import modules.image_emotion.predictor as P
+    from modules.image_emotion.config import EMOTION_LABELS
+    from modules.image_emotion.detector import FaceBox
+
+    class FakeDet:
+        def detect(self, image):
+            return [FaceBox(80, 80, 140, 140, 0.9)]
+
+        def backend_name(self):
+            return "fake"
+
+    uniform = {label: 1.0 / len(EMOTION_LABELS) for label in EMOTION_LABELS}
+    monkeypatch.setattr(P, "_get_detector", lambda: FakeDet())
+    monkeypatch.setattr(P, "_pose_for", lambda image, box: {"head_pitch_deg": 30.0})
+    monkeypatch.setattr(P, "_au_for", lambda image, box: {
+        "available": True,
+        "aus": {"AU04": 0.9, "AU06": 0.1, "AU07": 0.8, "AU12": 0.1, "AU15": 0.6},
+        "summary": {"mean_intensity": 0.4},
+    })
+    monkeypatch.setattr(
+        M, "classify_faces_batch",
+        lambda crops: [{"emotion": "neutral", "confidence": 0.1,
+                        "probabilities": uniform, "top3": []} for _ in crops],
+    )
+
+    image = np.random.RandomState(1).randint(60, 200, (300, 300, 3)).astype(np.uint8)
+    result = P._predict_from_bgr(image)
+    assert result["emotion"] is None
+    assert result["clinical_indicators"]["upper_face_tension"] > 0.0
+    assert result["clinical_indicators"]["pose_grounded"]
+
+
+def test_image_geometric_au_proxies_normalize_smile_and_open_mouth():
+    from modules.image_emotion.au_detector import _compute_geometric_aus
+
+    points = {
+        33: (20, 40), 263: (120, 40),
+        107: (58, 12), 336: (82, 12),
+        70: (48, 16), 300: (92, 16),
+        159: (58, 42), 386: (82, 42),
+        158: (48, 42), 385: (92, 42),
+        61: (45, 70), 291: (95, 70),
+        13: (70, 78), 14: (70, 88),
+    }
+
+    aus = _compute_geometric_aus(points)
+    assert all(0.0 <= aus[name] <= 1.0 for name in (
+        "AU01", "AU02", "AU04", "AU06", "AU12", "AU15", "AU25",
+    ))
+    assert aus["AU12"] > 0.5 and aus["AU06"] == aus["AU12"]
+    assert aus["AU25"] > 0.0
+
+
+def test_image_empty_pyfeat_aus_fall_back_to_geometry(monkeypatch):
+    import modules.image_emotion.au_detector as AU
+    names = AU._PYFEAT_AU_NAMES
+
+    class EmptyAuTable:
+        columns = names
+        iloc = [{name: None for name in names}]
+
+        def __len__(self):
+            return 1
+
+    class FakeDetector:
+        def detect(self, path):
+            return EmptyAuTable()
+
+    monkeypatch.setattr(AU, "_detector", FakeDetector())
+    monkeypatch.setattr(AU, "ensure_loaded", lambda: True)
+    expected = {
+        "available": True,
+        "source": "mediapipe_face_mesh",
+        "aus": {"AU12": 0.75},
+        "active_aus": [],
+        "summary": {"n_active": 0, "mean_intensity": 0.1},
+        "bbox": None,
+    }
+    monkeypatch.setattr(AU, "get_geometric_au_proxies", lambda crop, assume_face: expected.copy())
+
+    result = AU.detect_au(np.zeros((64, 64, 3), dtype=np.uint8))
+    assert result["source"] == "mediapipe_face_mesh"
+    assert result["aus"]["AU12"] == 0.75
+
+
+def test_image_offline_pyfeat_uses_opencv_when_mesh_finds_no_face(monkeypatch):
+    import modules.image_emotion.au_detector as AU
+
+    points = {
+        33: (20, 40), 263: (120, 40),
+        107: (58, 12), 336: (82, 12),
+        70: (48, 16), 300: (92, 16),
+        159: (58, 42), 386: (82, 42),
+        158: (48, 42), 385: (92, 42),
+        61: (45, 70), 291: (95, 70),
+        13: (70, 78), 14: (70, 88),
+    }
+    monkeypatch.setattr(AU, "ensure_loaded", lambda: False)
+    monkeypatch.setattr(AU, "_mesh_points", lambda image: None)
+    monkeypatch.setattr(
+        AU, "_opencv_geometry",
+        lambda image, assume_face: (points, [0, 0, image.shape[1], image.shape[0]]),
+    )
+
+    result = AU.detect_au(
+        np.zeros((64, 64, 3), dtype=np.uint8), face_hint=(10, 20, 64, 64)
+    )
+    assert result["source"] == "opencv_face_geometry"
+    assert result["bbox"] == [10, 20, 64, 64]
+    assert result["available"] and result["aus"]["AU12"] > 0.5
+
+
+def test_image_visual_indicators_consume_geometric_aus_and_downward_pitch():
+    from modules.image_emotion.clinical_metrics import compute_visual_clinical_indicators
+
+    indicators = compute_visual_clinical_indicators(
+        {"neutral": 0.7, "sad": 0.1, "text_distress": 0.8},
+        {
+            "available": True,
+            "source": "mediapipe_face_mesh",
+            "aus": {"AU04": 0.8, "AU06": 0.7, "AU12": 0.7, "AU15": 0.2},
+            "summary": {"mean_intensity": 0.4},
+        },
+        {"head_pitch_deg": 30.0},
+    )
+    assert indicators["au_grounded"] and indicators["pose_grounded"]
+    assert indicators["psychomotor_slumping"] > 0.0
+    assert indicators["upper_face_tension"] > 0.0
+    assert indicators["masked_affect"] > 0.0
+
+
+def test_image_open_mouth_smile_reallocates_top_surprise_probability(monkeypatch):
+    import modules.image_emotion.model as M
+    import modules.image_emotion.au_detector as AU
+
+    monkeypatch.setattr(M, "get_model_and_processor", lambda: None)
+    monkeypatch.setattr(M, "preprocess_crop", lambda crop: None)
+    monkeypatch.setattr(M, "USE_TTA_FLIP", False)
+    monkeypatch.setattr(
+        M, "_forward",
+        lambda pils: (None, None, np.array([[0.05, 0.05, 0.05, 0.30, 0.05, 0.10, 0.40]])),
+    )
+    monkeypatch.setattr(M, "_to_canonical", lambda probs: probs.copy())
+    monkeypatch.setattr(AU, "get_geometric_au_proxies", lambda crop, assume_face: {
+        "aus": {"AU01": 0.35, "AU02": 0.35, "AU12": 0.8, "AU25": 0.8},
+    })
+
+    result = M.classify_faces_batch([np.zeros((64, 64, 3), dtype=np.uint8)])[0]
+    assert result["emotion"] == "happy"
+    assert result["probabilities"]["happy"] == 0.54
+    assert result["probabilities"]["surprise"] == 0.16
+
+
+def test_image_surprise_transfer_includes_top_two_but_excludes_shock_brows():
+    from modules.image_emotion.model import _transfer_surprise_to_happy
+    from modules.image_emotion.config import EMOTION_LABELS
+
+    row = np.array([0.05, 0.05, 0.05, 0.40, 0.05, 0.10, 0.30])
+    _transfer_surprise_to_happy(
+        row, {"AU01": 0.35, "AU02": 0.35, "AU12": 0.8, "AU25": 0.8}
+    )
+    assert np.isclose(row[EMOTION_LABELS.index("happy")], 0.58)
+    assert np.isclose(row[EMOTION_LABELS.index("surprise")], 0.12)
+
+    shock_row = np.array([0.05, 0.05, 0.05, 0.30, 0.05, 0.10, 0.40])
+    original = shock_row.copy()
+    _transfer_surprise_to_happy(
+        shock_row, {"AU01": 0.9, "AU02": 0.9, "AU12": 0.8, "AU25": 0.8}
+    )
+    assert np.array_equal(shock_row, original)
 
 
 def _wav_bytes(sr, ch, seconds=3.0, amp=0.3, f=180.0):
@@ -225,6 +401,45 @@ def test_urdu_checkpoint_loads_or_reports_unavailable():
         return                                                              # a real Urdu model is installed: nothing to assert
     res = AM.classify_waveform(np.random.randn(16000 * 2).astype(np.float32) * 0.1, language="urdu")
     assert res["status"] == "language_not_supported" and "dominant_emotion" not in res
+
+
+def test_urdu_text_sentiment_blends_model_without_normalizing_negation(monkeypatch):
+    from types import SimpleNamespace
+    import torch
+    import modules.text.urdu_sentiment as US
+
+    class FakeTokenizer:
+        def __call__(self, *args, **kwargs):
+            return {"input_ids": torch.tensor([[1]])}
+
+    class FakeModel:
+        def __call__(self, **kwargs):
+            return SimpleNamespace(logits=torch.tensor([[10.0, 0, 0, 0, 0, 0]]))
+
+    monkeypatch.setattr(US, "_get_xlmr_urdu", lambda: {
+        "tokenizer": FakeTokenizer(),
+        "model": FakeModel(),
+        "temperature": 1.0,
+        "labels": ["normal", "happy", "sad", "angry", "frustrated", "anxious"],
+        "torch": torch,
+    })
+
+    result = US.analyze_urdu_sentiment("sukoon nahi")
+    assert result["selected_emotion"] != "normal", result
+    assert result["urdu_model_used"] == "xlm-roberta-urdu+rules"
+    assert abs(sum(result["emotion_probabilities"].values()) - 1.0) < 0.001
+
+
+def test_urdu_text_crisis_skips_xlmr(monkeypatch):
+    import modules.text.urdu_sentiment as US
+
+    def unexpected_model_load():
+        raise AssertionError("crisis override must skip Urdu XLM-R inference")
+
+    monkeypatch.setattr(US, "_get_xlmr_urdu", unexpected_model_load)
+    result = US.analyze_urdu_sentiment("khudkushi")
+    assert result["urgent"]
+    assert result["urdu_model_used"] == "urdu-lexicon-rules"
 
 
 def test_non_english_prediction_falls_back_to_cached_english_or_acoustics(monkeypatch):

@@ -197,7 +197,7 @@ def _load_urdu_probe():
             backbone_dir = Path(payload.get("backbone_dir", "./models/audio"))
             if not backbone_dir.is_absolute():
                 backbone_dir = Path(__file__).resolve().parents[3] / backbone_dir
-            backbone = load_backbone(backbone_dir)
+            backbone = load_backbone(backbone_dir, device="cpu")
             _urdu_probe_state = {**payload, "backbone": backbone}
             logger.info("Loaded local Urdu SER probe from %s", _URDU_PROBE_PATH)
         except Exception as exc:

@@ -57,7 +57,7 @@ from api.schemas import (
     validate_predict
 )
 
-from modules.fusion.labels import to_common
+from modules.fusion.labels import COMMON, to_common
 from modules.fusion.runtime import LateFusion
 from modules.fusion.clinical_report import generate_clinical_report
 from modules.safety.crisis import detect as detect_crisis
@@ -952,6 +952,7 @@ def video_predict():
         return err
 
     audio_path = None
+    arec = None
 
     if request.files.get("audio") and request.files["audio"].filename:
 
@@ -1006,7 +1007,9 @@ def video_predict():
         audio_probs=vis_prob
     )
 
-    if audio_path:
+    # Audio for videos without a separate audio upload is demuxed inside
+    # inference.analyze_video_multimodal (modules.smart_room.extract_audio_track).
+    if arec is not None:
         _finalize_retention(arec)
 
     result["asset"] = {
@@ -1180,6 +1183,7 @@ def uploads_scan():
 
     
     
+    added = 0
     if os.environ.get("MINDCARE_SCAN_UPLOADS", "0") == "1":
       added = REGISTRY.scan()
 
@@ -1545,8 +1549,13 @@ def chat():
     rag = None
     try:
         rag = get_rag_pipeline()
-        rag_result = rag.query(message, top_k=3)
-        sources = rag_result.get("sources") if isinstance(rag_result, dict) else None
+        # Local retrieval only: citations never need (or trigger) hosted generation.
+        _retrieve = getattr(rag, "retrieve", None)
+        if callable(_retrieve):
+            sources = _retrieve(message, top_k=3)
+        else:
+            rag_result = rag.query(message, top_k=3)
+            sources = rag_result.get("sources") if isinstance(rag_result, dict) else None
         if isinstance(sources, list):
             citations = [
                 {
@@ -1731,6 +1740,7 @@ def chat():
     payload["reply"] = "\n".join(reply_lines).strip()
 
     payload["citations"] = citations
+    payload["stepped_care"] = stepped_care
     payload["status"] = "success"
     payload["analysis"] = analysis
 
@@ -1762,6 +1772,7 @@ def chat_reset():
 # ── RAG ───────────────────────────────────────────────────────────────────────
 
 @app.route("/api/rag/upload", methods=["POST"])
+@app.route("/api/v1/rag/upload", methods=["POST"])
 def rag_upload():
 
     if "file" not in request.files:
@@ -1772,6 +1783,8 @@ def rag_upload():
     if file.filename == "":
         return error_response("Empty filename provided.")
 
+    category = (request.form.get("category") or "Medical Study").strip()
+
     try:
         raw = file.read()
         file.stream.seek(0)
@@ -1780,6 +1793,7 @@ def rag_upload():
 
         from werkzeug.utils import secure_filename
         import uuid
+        import json
 
         keep = os.path.join(
             UPLOAD_FOLDER,
@@ -1802,15 +1816,96 @@ def rag_upload():
             size_bytes=len(raw)
         )
 
-        return jsonify(
-            get_rag_pipeline().upload_document(
-                raw,
-                file.filename
-            )
+        res = get_rag_pipeline().upload_document(
+            raw,
+            file.filename
         )
+
+        if isinstance(res, dict) and res.get("status") == "success":
+            doc_id = res.get("document_id")
+            meta_path = os.path.join(
+                os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                "vector_store",
+                "chunks_metadata.json"
+            )
+            if not os.path.exists(meta_path):
+                meta_path = os.path.join("vector_store", "chunks_metadata.json")
+
+            if os.path.exists(meta_path):
+                try:
+                    with open(meta_path, "r", encoding="utf-8") as fh:
+                        chunks_metadata = json.load(fh)
+
+                    updated = False
+                    for chunk_data in chunks_metadata.values():
+                        if isinstance(chunk_data, dict):
+                            if (
+                                (doc_id and chunk_data.get("document_id") == doc_id)
+                                or chunk_data.get("document_name") == file.filename
+                                or chunk_data.get("source") == file.filename
+                            ):
+                                chunk_data["category"] = category
+                                updated = True
+
+                    if updated:
+                        with open(meta_path, "w", encoding="utf-8") as fh:
+                            json.dump(chunks_metadata, fh, indent=2, ensure_ascii=False)
+                except Exception as meta_exc:
+                    logger.warning("Failed to persist category to chunks_metadata.json: %s", meta_exc)
+
+        return jsonify(res)
 
     except ImportError:
         return unavailable("rag")
+
+    except Exception as exc:
+
+        traceback.print_exc()
+
+        return error_response(str(exc), 500)
+
+
+@app.route("/api/rag/documents", methods=["GET"])
+@app.route("/api/v1/rag/documents", methods=["GET"])
+def rag_documents():
+
+    try:
+        import json
+
+        meta_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "vector_store",
+            "chunks_metadata.json"
+        )
+        if not os.path.exists(meta_path):
+            meta_path = os.path.join("vector_store", "chunks_metadata.json")
+
+        chunks_metadata = {}
+        if os.path.exists(meta_path):
+            with open(meta_path, "r", encoding="utf-8") as fh:
+                chunks_metadata = json.load(fh)
+
+        counts = {}
+        for chunk in chunks_metadata.values():
+            if isinstance(chunk, dict):
+                src = chunk.get("source") or chunk.get("document_name") or chunk.get("filename") or "Unknown"
+                cat = chunk.get("category") or "Medical Study"
+                key = (src, cat)
+                counts[key] = counts.get(key, 0) + 1
+
+        documents = [
+            {
+                "source": src,
+                "category": cat,
+                "chunk_count": count
+            }
+            for (src, cat), count in counts.items()
+        ]
+
+        return jsonify({
+            "status": "ok",
+            "documents": documents
+        })
 
     except Exception as exc:
 
@@ -2017,6 +2112,103 @@ def _finish_request(resp):
     return resp
 
 
+# Nominal fraction of frames that are voiced in connected speech (pYIN/YIN). Raw voiced
+# fraction of normal speech is ~0.3-0.5 because of pauses and unvoiced consonants, so it is
+# rescaled by this constant before being used as a 0..1 reliability gate. Set to 1.0 to use
+# the raw ratio.
+AUDIO_NOMINAL_VOICED_RATIO = float(os.environ.get("MINDCARE_AUDIO_NOMINAL_VOICED_RATIO", "0.35"))
+
+
+def _text_reliability(text) -> float:
+    """min(1, tokens / 4): very short inputs carry little emotional evidence."""
+    return min(1.0, len(re.findall(r"\w+", str(text or ""))) / 4.0)
+
+
+def _vision_reliability(res: dict) -> float:
+    """Face detection confidence if a face was found, else 0.0."""
+    if not isinstance(res, dict) or not res.get("face_detected"):
+        return 0.0
+    conf = res.get("face_confidence")
+    if conf is None:
+        scores = [
+            f.get("det_score") for f in (res.get("faces") or [])
+            if isinstance(f, dict) and isinstance(f.get("det_score"), (int, float))
+        ]
+        conf = max(scores) if scores else 1.0
+    try:
+        conf = float(conf)
+    except (TypeError, ValueError):
+        return 1.0
+    return min(1.0, max(0.0, conf)) if math.isfinite(conf) else 1.0
+
+
+def _audio_reliability(res: dict) -> float:
+    """Voiced-speech ratio (rescaled, see AUDIO_NOMINAL_VOICED_RATIO). Unknown -> 1.0 (neutral)."""
+    if not isinstance(res, dict):
+        return 0.0
+    voiced = (res.get("acoustic_features") or {}).get("f0_voiced_frac")
+    if voiced is None:
+        voiced = (res.get("prosody") or {}).get("voiced_fraction")
+    try:
+        voiced = float(voiced)
+    except (TypeError, ValueError):
+        return 1.0
+    if not math.isfinite(voiced):
+        return 1.0
+    return min(1.0, max(0.0, voiced / max(AUDIO_NOMINAL_VOICED_RATIO, 1e-6)))
+
+
+def _recognized_audio_transcript(audio: dict) -> str:
+    """Return recognized speech text from the supported ASR response shapes."""
+    for key in ("transcript", "transcription", "urdu_transcript"):
+        value = audio.get(key)
+        if isinstance(value, dict):
+            value = value.get("text")
+        if isinstance(value, str) and value.strip():
+            return value
+
+    asr = audio.get("asr")
+    if isinstance(asr, dict):
+        for key in ("text", "transcript"):
+            value = asr.get(key)
+            if isinstance(value, str) and value.strip():
+                return value
+    return ""
+
+
+def _extract_audio_from_video(video_path: str) -> str | None:
+    """Demux audio stream from a video container into a 16kHz mono WAV using PyAV (bundled with faster-whisper)."""
+    try:
+        import av
+        import soundfile as sf
+        import numpy as np
+        container = av.open(video_path)
+        audio_streams = [s for s in container.streams if s.type == "audio"]
+        if not audio_streams:
+            container.close()
+            return None
+        resampler = av.audio.resampler.AudioResampler(format="flt", layout="mono", rate=16000)
+        chunks = []
+        for frame in container.decode(audio=0):
+            for out_frame in resampler.resample(frame):
+                arr = out_frame.to_ndarray()
+                if arr.ndim > 1:
+                    arr = arr.mean(axis=0)
+                chunks.append(arr.astype(np.float32))
+        container.close()
+        if not chunks:
+            return None
+        wav_arr = np.concatenate(chunks)
+        if wav_arr.size < 4000:
+            return None
+        tmp_wav = os.path.splitext(video_path)[0] + "_extracted.wav"
+        sf.write(tmp_wav, wav_arr, 16000)
+        return tmp_wav
+    except Exception as exc:
+        logger.warning("Video audio demux skipped: %s", exc)
+        return None
+
+
 @app.route("/api/analyze", methods=["POST"])
 @_guard
 def analyze_multimodal():
@@ -2129,55 +2321,99 @@ def analyze_multimodal():
         )
 
     per, modal, warnings, assets, crisis = {}, {}, [], [], None
+    reliabilities = {}          # per-modality input-quality gates for LateFusion (0..1)
     rppg_data = None
 
     if text:
 
         crisis = detect_crisis(text)
+        per["text"] = {"input_text": text}
+        if isinstance(crisis.get("trace"), dict):
+            per["text"]["safety_trace"] = crisis["trace"]
 
-        if MODEL_ERROR:
+        urdu_trace = None
+        try:
+            from modules.text.urdu_sentiment import analyze_urdu_sentiment, is_urdu_text
 
+            if is_urdu_text(text):
+                urdu_trace = analyze_urdu_sentiment(text)
+        except Exception as exc:
+            logger.warning("Urdu text analysis unavailable; continuing with the standard text path: %s", exc)
+
+        trace = None
+        if urdu_trace is not None:
+            trace = urdu_trace
+        elif MODEL_ERROR:
             warnings.append(
                 "Text model is not loaded; text was only checked by the safety rules."
             )
-
         else:
-
             try:
                 trace = predict_pipeline(text)
-
-                per["text"] = {
-                    k: trace[k]
-                    for k in (
-                        "selected_emotion",
-                        "emotion_confidence",
-                        "emotion_probabilities",
-                        "language_supported",
-                        "script_note"
-                    )
-                    if k in trace
-                }
-                per["text"]["clinical_indicators"] = calculate_clinical_indicators(
-                    text_probs=trace.get("emotion_probabilities")
-                )
-
-                if trace.get("language_supported", True):
-
-                    modal["text"] = to_common(
-                        trace["emotion_probabilities"]
-                    )
-
-                else:
-
-                    warnings.append(
-                        "Text is mostly outside the English vocabulary; "
-                        "the text emotion model was not used."
-                    )
-
             except ValueError as exc:
-
                 warnings.append(
                     f"Text not usable: {exc}"
+                )
+                trace = None
+
+        if trace is not None:
+            per["text"].update({
+                key: trace[key]
+                for key in (
+                    "selected_emotion",
+                    "emotion_confidence",
+                    "emotion_probabilities",
+                    "language_supported",
+                    "script_note",
+                )
+                if key in trace
+            })
+            explainability = trace.get("explainability")
+            if not isinstance(explainability, dict):
+                highlights = trace.get("word_highlights") or trace.get("highlights") or []
+                attended_words = []
+                if isinstance(highlights, list):
+                    for item in highlights:
+                        if not isinstance(item, dict) or not item.get("word"):
+                            continue
+                        try:
+                            weight = float(item.get("weight", item.get("score", 0.0)))
+                        except (TypeError, ValueError):
+                            continue
+                        if not math.isfinite(weight):
+                            continue
+                        attended_words.append({
+                            "word": str(item["word"]),
+                            "weight": round(weight, 4),
+                            "role": item.get(
+                                "role", "amplifies" if weight >= 0 else "opposes"
+                            ),
+                        })
+                probabilities = trace.get("emotion_probabilities")
+                explainability = {
+                    "attended_words": attended_words[:6],
+                    "discarded_words": trace.get("discarded_words", []),
+                    "confidence_trace": {
+                        "raw_xlmr_probs": None,
+                        "temperature": None,
+                        "rule_probs": None,
+                        "fusion_branch": "english_word_highlights",
+                        "final_probs": probabilities if isinstance(probabilities, dict) else {},
+                        "final_confidence": trace.get("emotion_confidence"),
+                    },
+                }
+            per["text"]["explainability"] = explainability
+            per["text"]["clinical_indicators"] = calculate_clinical_indicators(
+                text_probs=trace.get("emotion_probabilities")
+            )
+
+            if trace.get("language_supported", True):
+                modal["text"] = to_common(trace["emotion_probabilities"])
+                reliabilities["text"] = _text_reliability(text)
+            elif urdu_trace is None:
+                warnings.append(
+                    "Text is mostly outside the English vocabulary; "
+                    "the text emotion model was not used."
                 )
 
     if has_audio:
@@ -2190,16 +2426,19 @@ def analyze_multimodal():
         if err:
             return err
 
+        audio_language = request.form.get("language") or None
+        if audio_language and audio_language.strip().lower() == "ur":
+            audio_language = "urdu"
+
         res = inference.analyze_audio_path(
             path,
             asset_id=rec["asset_id"],
             asr=request.form.get("asr", "1") != "0",
-            include_windows=False
+            include_windows=False,
+            language=audio_language,
         )
 
-        tx = (
-            res.get("transcript") or {}
-        ).get("text", "")
+        tx = _recognized_audio_transcript(res)
 
         per["audio"] = {
             "emotion": res.get("emotion"),
@@ -2219,16 +2458,13 @@ def analyze_multimodal():
         modal["audio"] = to_common(
             res.get("probabilities")
         )
+        reliabilities["audio"] = _audio_reliability(res)
 
         if tx:
 
-            c2 = detect_crisis(tx)
-
-            crisis = (
-                c2
-                if c2["hit"] and not (crisis and crisis["hit"])
-                else crisis
-            )
+            crisis = detect_crisis(text or "", extra_texts=[tx])
+            if isinstance(per.get("text"), dict):
+                per["text"]["safety_trace"] = crisis.get("trace", {})
 
         assets.append({
             "asset_id": rec["asset_id"],
@@ -2252,12 +2488,15 @@ def analyze_multimodal():
             k: res.get(k)
             for k in (
                 "face_detected",
+                "num_faces",
                 "emotion",
+                "dominant_emotion",
                 "confidence",
                 "probabilities",
                 "pose",
                 "reason",
-                "clinical_indicators"
+                "clinical_indicators",
+                "attention_regions",
             )
         }
         if not isinstance(per["vision"].get("clinical_indicators"), dict):
@@ -2268,12 +2507,16 @@ def analyze_multimodal():
         modal["vision"] = to_common(
             res.get("probabilities")
         )
+        reliabilities["vision"] = _vision_reliability(res)
 
         assets.append({
             "asset_id": rec["asset_id"],
             "kind": "image",
             "retained": _finalize_retention(rec)
         })
+
+    _video_diagnostics = []
+    _video_agent_trace = []
 
     if has_video:
 
@@ -2301,12 +2544,75 @@ def analyze_multimodal():
 
                 rppg_data = {"available": False}
 
+            # ── Situation-Aware Agent: run multimodal triage to get diagnostics + agent_trace ──
+            try:
+                _vm_result = inference.analyze_video_multimodal(
+                    vpath,
+                    audio_path=None,
+                    asset_id=vrec["asset_id"],
+                    asr=request.form.get("asr", "1") != "0",
+                )
+                _video_diagnostics = _vm_result.get("diagnostics", [])
+                _video_agent_trace = _vm_result.get("agent_trace", [])
+
+                # If the multimodal agent found vision data, merge into per["vision"]
+                _vm_vision = _vm_result.get("summary") or {}
+                if isinstance(_vm_vision, dict) and _vm_vision.get("tracked_people", 0) > 0:
+                    _vm_probs = (_vm_result.get("fusion") or {}).get("probabilities")
+                    if isinstance(_vm_probs, dict) and not per.get("vision"):
+                        per["vision"] = {
+                            "face_detected": True,
+                            "num_faces": _vm_vision.get("tracked_people", 1),
+                            "emotion": _vm_vision.get("dominant_emotion"),
+                            "dominant_emotion": _vm_vision.get("dominant_emotion"),
+                            "confidence": _vm_vision.get("confidence"),
+                            "probabilities": _vm_probs,
+                            "clinical_indicators": _vm_result.get("clinical_indicators", {}),
+                        }
+                        modal["vision"] = to_common(_vm_probs)
+                        reliabilities["vision"] = _vision_reliability(per["vision"])
+
+                # Surface audio transcript from video if not already present
+                _vm_tx = ""
+                _vm_transcript = _vm_result.get("transcript")
+                if isinstance(_vm_transcript, dict):
+                    _vm_tx = _vm_transcript.get("text", "")
+                elif isinstance(_vm_transcript, str):
+                    _vm_tx = _vm_transcript
+                if _vm_tx and not per.get("audio"):
+                    _vm_audio = _vm_result.get("audio_analysis") or {}
+                    per["audio"] = {
+                        "emotion": _vm_audio.get("emotion"),
+                        "confidence": _vm_audio.get("confidence"),
+                        "probabilities": _vm_audio.get("probabilities"),
+                        "transcript": _vm_tx,
+                        "prosody": _vm_audio.get("prosody") or _vm_result.get("prosody"),
+                        "text_analysis": _vm_result.get("text_analysis"),
+                    }
+                    _vm_audio_probs = to_common(_vm_audio.get("probabilities"))
+                    if _vm_audio_probs is not None:
+                        modal["audio"] = _vm_audio_probs
+                        reliabilities["audio"] = _audio_reliability(_vm_audio)
+
+            except Exception as _vm_exc:
+                logger.warning("Multimodal video triage agent failed (non-fatal): %s", _vm_exc)
+                _video_diagnostics.append(f"Multimodal triage agent unavailable: {_vm_exc}")
+
+            # Build diagnostic notes from rPPG result too
+            if isinstance(video_result, dict):
+                if video_result.get("status") == "failed":
+                    _video_diagnostics.append(f"Video rPPG processing failed: {video_result.get('error', 'unknown')}")
+                if video_result.get("frames_processed", 0) == 0 and video_result.get("status") != "failed":
+                    _video_diagnostics.append("Video too short or no processable frames")
+
             per["video"] = {
                 "status": video_result.get("status") if isinstance(video_result, dict) else "failed",
                 "duration_sec": video_result.get("duration_sec") if isinstance(video_result, dict) else None,
                 "frames_processed": video_result.get("frames_processed") if isinstance(video_result, dict) else None,
                 "rppg": rppg_data,
                 "disclaimer": video_result.get("disclaimer") if isinstance(video_result, dict) else None,
+                "diagnostics": _video_diagnostics,
+                "agent_trace": _video_agent_trace,
             }
 
             assets.append({
@@ -2315,9 +2621,59 @@ def analyze_multimodal():
                 "retained": _finalize_retention(vrec)
             })
 
+    if not text and isinstance(per.get("audio"), dict):
+        spoken_text = _recognized_audio_transcript(per["audio"])
+        if spoken_text:
+            try:
+                from modules.text.urdu_sentiment import (
+                    analyze_urdu_sentiment,
+                    is_urdu_text,
+                )
+
+                if is_urdu_text(spoken_text):
+                    urdu_result = analyze_urdu_sentiment(spoken_text)
+                    emotion_probabilities = urdu_result.get(
+                        "emotion_probabilities", {}
+                    )
+                    if not isinstance(emotion_probabilities, dict):
+                        emotion_probabilities = {}
+                    per["text"] = {
+                        "selected_emotion": urdu_result.get(
+                            "selected_emotion", "normal"
+                        ),
+                        "emotion_confidence": urdu_result.get(
+                            "emotion_confidence", 0.5
+                        ),
+                        "emotion_probabilities": emotion_probabilities,
+                        "probabilities": emotion_probabilities,
+                        "language_supported": True,
+                        "transcribed_from_audio": True,
+                        "input_text": spoken_text,
+                        "clinical_indicators": {
+                            **calculate_clinical_indicators(
+                                text_probs=emotion_probabilities
+                            ),
+                            "anhedonia_language_score": float(
+                                emotion_probabilities.get("sad", 0.0)
+                            ),
+                            "cognitive_distortion_rate": float(
+                                emotion_probabilities.get("sad", 0.0)
+                            ),
+                            "linguistic_worry_index": float(
+                                emotion_probabilities.get("anxious", 0.0)
+                            ),
+                        },
+                    }
+                    modal["text"] = to_common(emotion_probabilities)
+                    reliabilities["text"] = _text_reliability(spoken_text)
+            except Exception as exc:
+                logger.warning("Spoken Urdu text analysis skipped: %s", exc)
+
     fused = LATE.fuse(
         modal,
-        crisis
+        crisis,
+        visual_obs=per.get("vision"),
+        reliabilities=reliabilities,
     )
 
     # Generate structural cross-cutting clinical indicator matrices
@@ -2421,13 +2777,136 @@ def analyze_multimodal():
             "clinical_indicators": behavioral_context,
         }
 
+    report_modalities = dict(per)
+    if isinstance(per.get("audio"), dict):
+        audio_report = dict(per["audio"])
+        common_probabilities = to_common(audio_report.get("probabilities"))
+        if common_probabilities is not None:
+            audio_report["probabilities"] = {
+                emotion: float(probability)
+                for emotion, probability in zip(COMMON, common_probabilities)
+            }
+        report_modalities["audio"] = audio_report
+    _v = report_modalities.get("vision") or {}
+    _a = report_modalities.get("audio") or {}
+    _vis_parts = []
+    if _v:
+        _face_detected = _v.get("face_detected")
+        _face_count = _v.get("num_faces")
+        if isinstance(_face_count, int) and _face_count > 0:
+            _vis_parts.append(
+                f"{_face_count} {'face' if _face_count == 1 else 'faces'} detected"
+            )
+        elif _face_detected:
+            _vis_parts.append("1 face detected")
+        elif _face_detected is False:
+            _vis_parts.append("No clear face detected")
+
+        _pose = _v.get("pose") if isinstance(_v.get("pose"), dict) else {}
+        _indicators = (
+            _v.get("clinical_indicators")
+            if isinstance(_v.get("clinical_indicators"), dict)
+            else {}
+        )
+        _slumping = _indicators.get("psychomotor_slumping")
+        _torso_flexion = _pose.get("torso_flexion_deg")
+        if (
+            isinstance(_slumping, (int, float))
+            and _slumping >= 0.35
+        ) or (
+            isinstance(_torso_flexion, (int, float))
+            and _torso_flexion >= 20
+        ):
+            _vis_parts.append("downward or low-energy posture observed")
+
+        _emotion = _v.get("emotion") or _v.get("dominant_emotion")
+        if isinstance(_emotion, str) and _emotion.strip():
+            _confidence = _v.get("confidence")
+            if not isinstance(_confidence, (int, float)):
+                _confidence = _v.get("emotion_confidence")
+            if isinstance(_confidence, (int, float)):
+                _vis_parts.append(
+                    f"primary facial expression: {_emotion.strip()} "
+                    f"({float(_confidence) * 100:.0f}%)"
+                )
+            else:
+                _vis_parts.append(f"primary facial expression: {_emotion.strip()}")
+        _attention_regions = _v.get("attention_regions")
+        if isinstance(_attention_regions, dict):
+            _region_labels = {
+                "brows_forehead": "brows & forehead region",
+                "eyes": "eyes & brow region",
+                "mouth_jaw": "mouth & jaw region",
+            }
+            _valid_regions = {
+                key: float(value)
+                for key, value in _attention_regions.items()
+                if key in _region_labels
+                and isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and math.isfinite(float(value))
+            }
+            if _valid_regions:
+                _dominant_region = max(_valid_regions, key=_valid_regions.get)
+                _vis_parts.append(
+                    f"primary visual focus: {_region_labels[_dominant_region]}"
+                )
+    _visual_desc = " · ".join(_vis_parts) if _vis_parts else ""
+    _audio_tx = _recognized_audio_transcript(_a)
+    if isinstance(report_modalities.get("vision"), dict):
+        report_modalities["vision"] = dict(report_modalities["vision"], visual_description=_visual_desc)
+    if isinstance(report_modalities.get("audio"), dict):
+        report_modalities["audio"] = dict(report_modalities["audio"], audio_transcript=_audio_tx)
+
+    # ── Spoken crisis check: re-run crisis detection with _audio_tx when the
+    #    initial has_audio block did not fire (e.g. audio came from video demux)
+    #    or when _audio_tx was not yet available during the first pass. This
+    #    ensures spoken suicidal intent always triggers urgent escalation even
+    #    when the typed text field is empty. ─────────────────────────────────
+    if _audio_tx and not (crisis and crisis.get("hit")):
+        crisis = detect_crisis(text or "", extra_texts=[_audio_tx])
+        if crisis and crisis.get("hit"):
+            # Re-fuse with updated crisis so fusion reflects the spoken crisis
+            fused = LATE.fuse(
+                modal,
+                crisis,
+                visual_obs=per.get("vision"),
+                reliabilities=reliabilities,
+            )
+            fused["clinical_indicators"] = calculate_clinical_indicators(
+                text_probs=per.get("text", {}).get("emotion_probabilities"),
+                image_probs=per.get("vision", {}).get("probabilities"),
+                audio_probs=per.get("audio", {}).get("probabilities"),
+            )
+            fused["clinical_triage_level"] = "CRISIS_TREATMENT_REQUISITION"
+
+    # ── Collect diagnostics from all modalities (deduplicated) ────────────
+    _all_diagnostics = list(_video_diagnostics)
+    if has_video and not per.get("vision", {}).get("face_detected", bool(per.get("vision"))):
+        _all_diagnostics.append("No face detected in video")
+    elif not has_video and isinstance(per.get("vision"), dict) and per["vision"].get("face_detected") is False:
+        _all_diagnostics.append("No face detected in image")
+    if isinstance(per.get("video"), dict):
+        _vd = per["video"].get("duration_sec")
+        if isinstance(_vd, (int, float)) and _vd < 1.0:
+            _all_diagnostics.append("Video too short")
+    if isinstance(per.get("audio"), dict):
+        _a_probs = per["audio"].get("probabilities")
+        if not _a_probs or (isinstance(_a_probs, dict) and not any(_a_probs.values())):
+            _all_diagnostics.append("Audio silent")
+    _all_diagnostics = list(dict.fromkeys(_all_diagnostics))
+
     clinical_report = generate_clinical_report(
-        per,
+        report_modalities,
         fused,
         crisis,
         rag_matches=rag_matches,
         rppg=rppg_data,
     )
+
+    # Surface diagnostics and agent_trace into the clinical report
+    clinical_report["diagnostics"] = _all_diagnostics
+    clinical_report["agent_trace"] = _video_agent_trace
 
     return jsonify({
         "status": "success",
@@ -2436,6 +2915,8 @@ def analyze_multimodal():
             "per_modality": per,
             "assets": assets,
             "warnings": warnings,
+            "diagnostics": _all_diagnostics,
+            "agent_trace": _video_agent_trace,
             "safety_notice": (
                 inference.SAFETY_NOTICE
                 if fused.get("urgent")

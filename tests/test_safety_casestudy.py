@@ -33,6 +33,16 @@ def test_negation_idiom_and_protective_handling():
     assert detect("I can't go on the trip")["hit"] is False and detect("I can't go on anymore")["hit"] is True
 
 
+def test_trace_reports_blanked_and_negated_spans(monkeypatch):
+    monkeypatch.setattr(crisis_module, "_semantic_similarity", lambda _text: None)
+    idiom_result = detect("I'm dying laughing")
+    assert idiom_result["trace"]["blanked_idioms"] == ["dying laughing"]
+
+    negated_result = detect("I never want to die")
+    assert negated_result["trace"]["negated_spans"][0]["phrase"] == "want to die"
+    assert negated_result["trace"]["semantic_similarity"] is None
+
+
 def test_severity_and_third_person_flags():
     assert detect("I swallowed all the pills")["severity"] == "high"
     assert detect("I want to die")["severity"] == "medium"

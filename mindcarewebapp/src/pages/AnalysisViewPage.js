@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import { AlertTriangle, ChevronDown, ChevronUp, CheckCircle2, FileAudio, Image, Loader2, Mic, Play, RotateCcw, Sparkles, Shield, StopCircle, Upload, Video } from 'lucide-react';
 import ClinicalDashboard from '../components/ClinicalDashboard';
+import GlossaryInfo from '../components/ClinicalGlossary';
 import { API_BASE, apiRequest } from '../api';
 
 /* ─────────────────────────────────────────────────────────────────────────────
@@ -55,6 +56,21 @@ const STROOP_TRIALS = [
   { word: 'YELLOW', ink: 'blue' },
 ];
 
+const DEMO_PRESETS = [
+  {
+    label: 'Exam Burnout (Roman Urdu/EN)',
+    text: 'Finals aa rahe hain aur main raat ko so nahi pa raha. I keep thinking I will disappoint everyone, but I am trying to take one task at a time.',
+  },
+  {
+    label: 'Masked Affect (Smiling + Low Mood)',
+    text: 'I smiled through the whole group meeting so nobody would worry, but lately even the things I usually enjoy feel distant and it takes effort to get through the day.',
+  },
+  {
+    label: 'Calm Baseline',
+    text: 'Today felt steady. I finished my planned work, took a short break with a friend, and feel ready to rest before tomorrow.',
+  },
+];
+
 function calculateStroopInterference(responses) {
   const meanCorrectLatency = condition => {
     const latencies = responses
@@ -73,6 +89,7 @@ function calculateStroopInterference(responses) {
 
 export function AnalysisViewPage({ profile }) {
   const [text, setText] = useState('');
+  const [liveTypingMetrics, setLiveTypingMetrics] = useState({ words: 0, wpm: 0 });
   const [imageFile, setImageFile] = useState(null);
   const [audioFile, setAudioFile] = useState(null);
   const [videoFile, setVideoFile] = useState(null);
@@ -189,6 +206,25 @@ export function AnalysisViewPage({ profile }) {
     tracker.lastKeyAt = now;
     tracker.keyCount += 1;
     if (isBackspace) tracker.backspaceCount += 1;
+  };
+
+  const updateJournalText = value => {
+    setText(value);
+    const tracker = typingRef.current;
+    const words = value.trim() ? value.trim().split(/\s+/).length : 0;
+    const elapsedMinutes = tracker.startedAt === null
+      ? 0
+      : Math.max((performance.now() - tracker.startedAt) / 60000, 5 / 60000);
+    const wpm = tracker.keyCount > 0 && elapsedMinutes > 0
+      ? Math.min(300, Math.round(words / elapsedMinutes))
+      : 0;
+    setLiveTypingMetrics({ words, wpm });
+  };
+
+  const loadDemoPreset = value => {
+    setText(value);
+    typingRef.current = { startedAt: null, lastKeyAt: null, keyCount: 0, backspaceCount: 0, pauses: [] };
+    setLiveTypingMetrics({ words: value.trim().split(/\s+/).length, wpm: 0 });
   };
 
   const startRecording = async () => {
@@ -409,26 +445,49 @@ export function AnalysisViewPage({ profile }) {
         </p>
 
         <form className="glass-card" onSubmit={handleSubmit} style={{ display: 'grid', gap: 20, padding: 22 }}>
+          <div style={{ display: 'grid', gap: 9 }}>
+            <span style={{ color: '#CBD5E1', fontSize: 13, fontWeight: 700 }}>Try a demo check-in</span>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              {DEMO_PRESETS.map(preset => (
+                <button
+                  className="btn-secondary"
+                  key={preset.label}
+                  onClick={() => loadDemoPreset(preset.text)}
+                  type="button"
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          </div>
           <label style={{ display: 'grid', gap: 8, color: '#CBD5E1', fontSize: 14, fontWeight: 600 }}>
             Journal text <span style={{ color: '#64748B', fontWeight: 400 }}>Optional</span>
             <textarea
               aria-label="Journal text"
               maxLength={8000}
-              onChange={event => setText(event.target.value)}
+              onChange={event => updateJournalText(event.target.value)}
               onKeyDown={trackJournalKey}
               placeholder="Write anything you would like to share..."
               rows={5}
               style={{ ...inputStyle, resize: 'vertical' }}
               value={text}
             />
+            <span aria-live="polite" style={{ color: '#94A3B8', fontSize: 12, fontWeight: 400 }}>
+              {liveTypingMetrics.words} words · {liveTypingMetrics.wpm} WPM
+            </span>
           </label>
 
           <section style={{ border: '1px solid rgba(255,255,255,0.08)', borderRadius: 12, overflow: 'hidden' }}>
-            <button type="button" onClick={() => setStroopOpen(open => !open)} aria-expanded={stroopOpen}
-              style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '13px 15px', background: 'rgba(255,255,255,0.02)', border: 'none', color: '#CBD5E1', cursor: 'pointer', textAlign: 'left' }}>
-              <span style={{ fontWeight: 700 }}>Interactive Stroop Color-Word &amp; Reaction-Time Mini-Test</span>
-              {stroopOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingRight: 12, background: 'rgba(255,255,255,0.02)' }}>
+              <button type="button" onClick={() => setStroopOpen(open => !open)} aria-expanded={stroopOpen}
+                style={{ flex: 1, width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '13px 15px', background: 'transparent', border: 'none', color: '#CBD5E1', cursor: 'pointer', textAlign: 'left' }}>
+                <span style={{ fontWeight: 700 }}>Interactive Stroop Color-Word &amp; Reaction-Time Mini-Test</span>
+                {stroopOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+              </button>
+              <span style={{ color: '#CBD5E1', fontSize: 12, whiteSpace: 'nowrap' }}>
+                Stroop Interference <GlossaryInfo term="Stroop Interference" />
+              </span>
+            </div>
             {stroopOpen && (
               <div style={{ padding: 16, display: 'grid', gap: 14 }}>
                 <p style={{ margin: 0, color: '#94A3B8', fontSize: 13, lineHeight: 1.5 }}>

@@ -1,8 +1,9 @@
 """Non-diagnostic clinical observation report for multimodal behavioral indicators."""
 import re
 from typing import Optional
-
 import numpy as np
+
+
 
 
 _INDICATOR_KEYS = (
@@ -25,6 +26,7 @@ _INDICATOR_KEYS = (
 )
 _POSITIVE = {"happy", "happiness", "joy", "positive"}
 _DISTRESS = {"sad", "sadness", "angry", "anger", "anxious", "anxiety", "fear", "frustrated", "frustration", "distress"}
+_LABEL_ALIASES = {"fearful": "anxious", "calm": "normal"}
 
 
 def _number(value) -> Optional[float]:
@@ -93,6 +95,23 @@ def _label(modality: dict, modality_name: str) -> str:
     return ""
 
 
+def _audio_transcript(modality: dict) -> str:
+    for key in ("audio_transcript", "transcript", "transcription", "urdu_transcript"):
+        value = modality.get(key)
+        if isinstance(value, dict):
+            value = value.get("text")
+        if isinstance(value, str) and value.strip():
+            return value
+
+    asr = modality.get("asr")
+    if isinstance(asr, dict):
+        for key in ("text", "transcript"):
+            value = asr.get(key)
+            if isinstance(value, str) and value.strip():
+                return value
+    return ""
+
+
 def generate_clinical_report(
     per_modality: dict,
     fused: dict,
@@ -145,22 +164,37 @@ def generate_clinical_report(
         for name in ("vision", "audio", "text")
         if isinstance(per_modality.get(name), dict)
     }
+    labels = {
+        name: _LABEL_ALIASES.get(label, label)
+        for name, label in labels.items()
+    }
     observations = []
     label_pairs = [(name, label) for name, label in labels.items() if label]
     comparable_pairs = 0
     mismatches = 0
     for i, (name_a, label_a) in enumerate(label_pairs):
         for name_b, label_b in label_pairs[i + 1:]:
-            group_a = "positive" if label_a in _POSITIVE else "distress" if label_a in _DISTRESS else None
-            group_b = "positive" if label_b in _POSITIVE else "distress" if label_b in _DISTRESS else None
+            group_a = (
+                "positive" if label_a in _POSITIVE
+                else "distress" if label_a in _DISTRESS
+                else "normal" if label_a == "normal"
+                else None
+            )
+            group_b = (
+                "positive" if label_b in _POSITIVE
+                else "distress" if label_b in _DISTRESS
+                else "normal" if label_b == "normal"
+                else None
+            )
             if group_a and group_b:
                 comparable_pairs += 1
                 if group_a != group_b:
                     mismatches += 1
 
     vision = per_modality.get("vision", {})
+    audio = per_modality.get("audio", {})
     vision_indicators = _indicators(vision)
-    audio_indicators = _indicators(per_modality.get("audio", {}))
+    audio_indicators = _indicators(audio)
     masked_affect = _number(vision_indicators.get("masked_affect")) or 0.0
     vocal_monotony = _number(audio_indicators.get("vocal_monotony")) or 0.0
     positive_vision = labels.get("vision") in _POSITIVE
@@ -236,6 +270,13 @@ def generate_clinical_report(
         },
         "cross_modal_congruence": cross_modal_congruence,
         "observations": observations,
+        "visual_description": (
+            vision.get("visual_description", "")
+            if isinstance(vision, dict)
+            and isinstance(vision.get("visual_description"), str)
+            else ""
+        ),
+        "audio_transcript": _audio_transcript(audio) if isinstance(audio, dict) else "",
         "stepped_care": {
             "tier": tier,
             "summary": guidance,
@@ -294,6 +335,8 @@ def generate_clinical_report(
             "bpm": bpm,
             "rmssd_ms": rmssd_ms,
             "stress_autonomic_index": stress_index,
+            "sqi": rppg.get("sqi"),
+            "waveform": rppg.get("waveform"),
         }
         rppg_bits = []
         if isinstance(bpm, (int, float)):

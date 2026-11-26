@@ -496,11 +496,29 @@ import re
 from typing import Optional, Dict, Any, Tuple, List
 from collections import OrderedDict
 
-from google import genai
-from google.genai import types
-from google.genai.errors import ServerError, ClientError, APIError
+# The hosted-LLM SDK is OPTIONAL. Retrieval and the chat turn must import and work
+# offline even when google-genai is not installed (HF_HUB_OFFLINE / zero-paid-API setups).
+try:
+    from google import genai
+    from google.genai import types
+    from google.genai.errors import ServerError, ClientError, APIError
+    _GENAI_AVAILABLE = True
+except Exception:  # ImportError, or a broken partial install
+    genai = None
+    types = None
+    _GENAI_AVAILABLE = False
+
+    class _GenaiUnavailable(Exception):
+        """Placeholder so `except (ServerError, ClientError, APIError)` stays valid."""
+
+    ServerError = ClientError = APIError = _GenaiUnavailable
 
 logger = logging.getLogger("mindcare.chat_agent")
+
+
+def _gemini_configured() -> bool:
+    """Hosted Gemini is used only if the SDK is installed AND a key is configured."""
+    return _GENAI_AVAILABLE and bool(os.environ.get("GEMINI_API_KEY"))
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Configuration
@@ -567,6 +585,8 @@ _groq_available = None
 
 def _get_gemini_client():
     global _gemini_client
+    if not _GENAI_AVAILABLE:
+        raise RuntimeError("google-genai is not installed; hosted Gemini is disabled.")
     if _gemini_client is None:
         api_key = os.environ.get("GEMINI_API_KEY")
         if not api_key:
@@ -734,8 +754,10 @@ def _query_rag(rag_pipeline, query: str) -> Tuple[str, bool]:
         try:
             passages = retrieve_fn(query)
         except Exception as e:
+            # Local retrieval failed: do NOT fall through to query(), which may call a
+            # hosted API. Answer without document context instead.
             logger.warning("RAG.retrieve failed: %s", e)
-            passages = None
+            return "", False
 
         if isinstance(passages, list):
             if not passages:
@@ -891,6 +913,8 @@ def _extract_retry_delay(exc: Exception) -> Optional[float]:
 # ──────────────────────────────────────────────────────────────────────────────
 
 def _call_gemini(session_id: str, prompt: str) -> str:
+    if not _gemini_configured():
+        raise RuntimeError("Hosted Gemini not configured (SDK missing or GEMINI_API_KEY unset).")
     last_err: Optional[Exception] = None
 
     for model_name in GEMINI_MODEL_CHAIN:
@@ -1044,8 +1068,8 @@ def _run_turn(
             "status": "success",
             "session_id": session_id,
             "reply": (
-                "The AI models are briefly unavailable, so here are the "
-                "relevant excerpts from your documents:\n\n" + rag_context
+                "No hosted language model is available right now, so here are the "
+                "most relevant excerpts from your documents:\n\n" + rag_context
             ),
             "provider": "rag-only",
             "rag_used": True,

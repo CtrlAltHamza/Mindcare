@@ -172,11 +172,36 @@ def estimate_rppg_hrv(frames_bgr: list[np.ndarray], fps: float = 15.0) -> dict:
     padlen = min(3 * (2 * _BUTTER_ORDER), sig.size - 1)
     filtered = _signal.sosfiltfilt(sos, sig, padlen=max(1, padlen))
 
+    frequencies, spectral_power = _signal.periodogram(sig, fs=fps_f)
+    cardiac_band = (
+        (frequencies >= _BANDPASS_LOW_HZ)
+        & (frequencies <= _BANDPASS_HIGH_HZ)
+    )
+    total_power = float(np.sum(spectral_power))
+    cardiac_power = float(np.sum(spectral_power[cardiac_band]))
+    sqi = cardiac_power / total_power if total_power > 0.0 else 0.0
+    waveform = filtered[::max(1, int(np.ceil(filtered.size / 120)))]
+    waveform_peak = float(np.max(np.abs(waveform))) if waveform.size else 0.0
+    if waveform_peak > 0.0:
+        waveform = waveform / waveform_peak
+    quality = {
+        "sqi": round(float(sqi), 3),
+        "waveform": [round(float(value), 5) for value in waveform],
+    }
+
+    if sqi < 0.25:
+        return {
+            "available": False,
+            "reason": "Low signal quality (motion or lighting flicker)",
+            **quality,
+        }
+
     sig_std = float(np.std(filtered))
     if not np.isfinite(sig_std) or sig_std < _MIN_SIGNAL_STD:
         return {
             "available": False,
             "reason": "noisy_signal (bandpassed variance too low)",
+            **quality,
         }
 
     # Peak detection: at least 0.33 s between peaks (<= 180 BPM).
@@ -185,12 +210,12 @@ def estimate_rppg_hrv(frames_bgr: list[np.ndarray], fps: float = 15.0) -> dict:
     peaks, _ = _signal.find_peaks(filtered, distance=distance, prominence=prominence)
 
     if peaks.size < 2:
-        return {"available": False, "reason": "insufficient_peaks"}
+        return {"available": False, "reason": "insufficient_peaks", **quality}
 
     rr_s = np.diff(peaks.astype(np.float64)) / fps_f
     rr_s = rr_s[rr_s > 0]
     if rr_s.size == 0:
-        return {"available": False, "reason": "invalid_rr_intervals"}
+        return {"available": False, "reason": "invalid_rr_intervals", **quality}
 
     bpm = float(60.0 / float(np.mean(rr_s)))
     rr_ms = rr_s * 1000.0
@@ -212,6 +237,7 @@ def estimate_rppg_hrv(frames_bgr: list[np.ndarray], fps: float = 15.0) -> dict:
         "peaks_detected": int(peaks.size),
         "fps": round(fps_f, 4),
         "method": "rppg_green_channel_mean_butterworth_bandpass_find_peaks",
+        **quality,
     }
 
 

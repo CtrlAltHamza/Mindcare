@@ -24,7 +24,7 @@ from PIL import Image
 
 from .clinical_metrics import compute_visual_clinical_indicators
 from .config import (
-    DIAGNOSTIC_DISCLAIMER, EMOTION_EMA_ALPHA, EMOTION_LABELS, ENHANCE_ENABLED,
+    DIAGNOSTIC_DISCLAIMER, EMOTION_LABELS, ENHANCE_ENABLED,
     ENHANCE_TARGET_BRIGHTNESS, MAX_IMAGE_SIZE_BYTES, MIN_PREDICTION_CONFIDENCE,
     SUPPORTED_IMAGE_FORMATS, SUPPORTED_VIDEO_FORMATS, TRACK_HISTORY_WINDOW,
     TRACK_IOU_MATCH_THRESHOLD, TRACK_MAX_MISSED_FRAMES, VIDEO_SAMPLE_FPS,
@@ -77,6 +77,7 @@ def _empty_result(reason: str, num_faces: int = 0, faces: Optional[list] = None)
         "emotion": None,
         "confidence": 0.0,
         "probabilities": {},
+        "attention_regions": None,
         "faces": faces or [],
         "reason": reason,
         "timestamp": _utc(),
@@ -364,16 +365,13 @@ def _predict_from_bgr(image_bgr: np.ndarray, debug: bool = False) -> Dict:
     pose_data = _pose_for(image_bgr, prim["box"])
     au_data = _au_for(image_bgr, prim["box"])
 
-    clinical = (
-        _empty_clinical_indicators()
-        if below_floor
-        else compute_visual_clinical_indicators(probs, au_data, pose_data)
-    )
+    clinical = compute_visual_clinical_indicators(probs, au_data, pose_data)
 
     out = {
         "face_detected": True,
         "num_faces": len(entries),
         "faces": faces_pub,
+        "attention_regions": raw.get("attention_regions"),
         "probabilities": probs,
         "emotion_distribution": probs,
         "dominant_emotion": None if below_floor else raw["emotion"],
@@ -544,19 +542,27 @@ def predict_frame(
 
             prob_history = tr_obj._prob_history
 
+        output_emotion = raw["emotion"]
+        output_confidence = raw["confidence"]
+        output_top3 = raw["top3"]
+        if not below_floor and prob_history and len(prob_history) > 1:
+            from .model import smooth_emotion_sequence
+
+            probs = smooth_emotion_sequence(prob_history)
+            ranked = sorted(probs.items(), key=lambda item: item[1], reverse=True)
+            output_emotion = ranked[0][0]
+            output_confidence = probs[output_emotion]
+            output_top3 = [[label, round(value, 4)] for label, value in ranked[:3]]
+
         pose_data = _pose_for(frame_bgr, prim["box"])
         au_data = _au_for(frame_bgr, prim["box"])
 
-        clinical = (
-            _empty_clinical_indicators()
-            if below_floor
-            else compute_visual_clinical_indicators(
-                probs,
-                au_data,
-                pose_data,
-                temporal_features=temporal_data,
-                emotion_history=prob_history,
-            )
+        clinical = compute_visual_clinical_indicators(
+            probs,
+            au_data,
+            pose_data,
+            temporal_features=temporal_data,
+            emotion_history=prob_history,
         )
 
         out = {
@@ -564,10 +570,11 @@ def predict_frame(
             "num_faces": len(entries),
             "track_id": prim.get("track_id"),
             "faces": faces_pub,
+            "attention_regions": raw.get("attention_regions"),
             "probabilities": probs,
             "emotion_distribution": probs,
-            "dominant_emotion": None if below_floor else raw["emotion"],
-            "top3": [] if below_floor else raw["top3"],
+            "dominant_emotion": None if below_floor else output_emotion,
+            "top3": [] if below_floor else output_top3,
             "pose": pose_data,
             "temporal_kinematics": temporal_data,
             "au": au_data,
@@ -592,8 +599,8 @@ def predict_frame(
             })
         else:
             out.update({
-                "emotion": raw["emotion"],
-                "confidence": raw["confidence"],
+                "emotion": output_emotion,
+                "confidence": output_confidence,
             })
 
         prim_pub_idx = entries.index(prim)
@@ -700,20 +707,10 @@ def process_video(
                             if track is None:
                                 continue
 
-                            ema = track.emotion_ema or dict(result["probabilities"])
-                            track.emotion_ema = {
-                                key: (
-                                    (1 - EMOTION_EMA_ALPHA) * ema[key]
-                                    + EMOTION_EMA_ALPHA * result["probabilities"][key]
-                                )
-                                for key in EMOTION_LABELS
-                            }
-
                             track_acc = acc.setdefault(
                                 tid,
                                 {
                                     "n": 0,
-                                    "sum": {key: 0.0 for key in EMOTION_LABELS},
                                     "speeds": [],
                                     "pacing": [],
                                     "prob_seq": [],
@@ -723,9 +720,6 @@ def process_video(
                             track_acc["prob_seq"].append(
                                 dict(result["probabilities"])
                             )
-
-                            for key in EMOTION_LABELS:
-                                track_acc["sum"][key] += track.emotion_ema[key]
 
                     for tid in tracked:
                         try:
@@ -738,7 +732,6 @@ def process_video(
                                 tid,
                                 {
                                     "n": 0,
-                                    "sum": {key: 0.0 for key in EMOTION_LABELS},
                                     "speeds": [],
                                     "pacing": [],
                                     "prob_seq": [],
@@ -763,8 +756,13 @@ def process_video(
     finally:
         cap.release()
 
+    video_duration = total_frames / fps if total_frames and fps else 0.0
     rppg_result: dict = {"available": False, "reason": "no_frames_sampled"}
-    if rppg_frames:
+    if video_duration < 6.0:
+        rppg_result = {"available": False, "reason": "video_too_short (<6s)"}
+    elif not acc:
+        rppg_result = {"available": False, "reason": "no_face_detected"}
+    elif rppg_frames:
         try:
             effective_fps = fps / step
             rppg_result = estimate_rppg_hrv(rppg_frames, fps=effective_fps)
@@ -772,15 +770,19 @@ def process_video(
             logger.exception("rPPG estimation failed: %s", exc)
             rppg_result = {"available": False, "reason": f"estimation_error: {exc}"}
 
+    from .model import smooth_emotion_sequence
+
     tracks = {}
     for tid, track_acc in acc.items():
         count = track_acc["n"]
         distribution = (
             {
-                key: round(value / count, 4)
-                for key, value in track_acc["sum"].items()
+                key: round(value, 4)
+                for key, value in smooth_emotion_sequence(
+                    track_acc["prob_seq"]
+                ).items()
             }
-            if count > 0
+            if track_acc["prob_seq"]
             else {key: 0.0 for key in EMOTION_LABELS}
         )
 

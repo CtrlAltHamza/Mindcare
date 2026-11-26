@@ -79,7 +79,9 @@ PATTERNS: List[Tuple[re.Pattern, str, bool]] = [
     _P(r"اپنی\s+جان\s+(?:لے|دے)|جان\s+دے\s+دوں|زندگی\s+ختم\s+کر|(?:اپنے\s+آپ|خود)\s+کو\s+(?:ختم|نقصان|زخمی|مار)|نس\s+کاٹ|زہر\s+کھا|چھت\s+سے\s+کود|گولیاں\s+کھا\s+ل", "high"),
     _P(r"(?:مرنا|مر\s*جانا)\s+چاہت[ای]|کاش\s+میں\s+مر\s*(?:جاتا|جاتی)|مجھے\s+مر\s*جانا\s+چاہیے|مر\s+جاؤں|مر\s+جاوں", "medium"),
     _P(r"(?:جینا\s+نہیں\s+چاہت[ای]|زندہ\s+نہیں\s+رہنا\s+چاہت[ای]|زندگی\s+(?:کا\s+)?کوئی\s+فائدہ\s+نہیں)", "medium", True),
+    _P(r"سوسائڈ|خودکشی|چھت\s*سے\s*چھلانگ|چھلانگ\s+لگانا\s+چاہتا|مرنے\s+کو\s+دل|جینا\s+نہیں\s+چاہتا", "high"),
     # Roman Urdu: equivalent compact core phrases.
+    _P(r"\bsuicide\b|\bkhudkushi\b|\bchalaang\s+lagan\w*|\bchhat\s+se\s+(?:kood|gir|chalaang)\w*|\bmarne\s+ko\s+dil\b|\bjeena\s+nahi\s+chahta\b", "high"),
     _P(r"\bkhud ?kushi\b", "medium"),
     _P(r"\b(?:marna|mar jana)\s+chah(?:ta|ti|iye)\b|\bkash m(?:ain|ai|ein)?\s+mar\s+(?:jata|jati)\b|\bmar\s+jaun?\b", "medium"),
     _P(r"\b(?:jeena\s+nahi\s+chah(?:ta|ti)|zindagi\s+khatam\s+kar)\b", "medium", True),
@@ -185,30 +187,61 @@ def _language(t: str) -> str:
     return "urdu" if re.search(r"[\u0600-\u06FF]", t) else "english_or_roman"
 
 
-def detect(text: str) -> Dict:
-    t = normalize(text)
-    clean = _blank(_blank(t, IDIOMS), PROTECTIVE)
+def _matched_phrases(text: str, patterns: List[str]) -> List[str]:
+    spans = []
+    for pattern in patterns:
+        spans.extend(match.span() + (match.group(0).strip(),) for match in re.finditer(pattern, text))
+    spans.sort(key=lambda item: (item[0], item[1]))
+    return list(dict.fromkeys(item[2] for item in spans))
+
+
+def detect(text: str, extra_texts: List[str] | None = None) -> Dict:
+    texts = [text] + [item for item in (extra_texts or []) if isinstance(item, str)]
+    normalized_texts = [normalize(item) for item in texts]
+    blanked_idioms = []
+    blanked_protective = []
+    clean_texts = []
     matches, negated = [], []
-    for rx, sev, inherent in PATTERNS:
-        for m in rx.finditer(clean):
-            before = re.findall(r"[a-z']+", clean[max(0, m.start() - 40):m.start()])[-3:]
-            item = {"phrase": m.group(0).strip(), "severity": sev}
-            if not inherent and any(w in NEG_GUARD for w in before):
-                negated.append(item)
-            else:
-                matches.append(item)
-    third = bool(_THIRD.search(clean))
+    semantic_similarity = None
+    for t in normalized_texts:
+        blanked_idioms.extend(_matched_phrases(t, IDIOMS))
+        blanked_protective.extend(_matched_phrases(t, PROTECTIVE))
+        clean = _blank(_blank(t, IDIOMS), PROTECTIVE)
+        clean_texts.append(clean)
+        for rx, sev, inherent in PATTERNS:
+            for m in rx.finditer(clean):
+                before = re.findall(r"[a-z']+", clean[max(0, m.start() - 40):m.start()])[-3:]
+                item = {"phrase": m.group(0).strip(), "severity": sev}
+                if not inherent and any(w in NEG_GUARD for w in before):
+                    negated.append(item)
+                else:
+                    matches.append(item)
+    third = any(_THIRD.search(clean) for clean in clean_texts)
     if third and not matches:
         matches.append({"phrase": "third-person concern", "severity": "medium"})
-    # Blanked idioms/protective spans can leave short Urdu fragments that embed as crisis language.
-    if not matches and not third and clean == t and not _SEMANTIC_NEUTRAL.search(t) \
-            and _semantic_negation_absent(t):
-        similarity = _semantic_similarity(clean)
-        if similarity is not None and similarity >= _SEMANTIC_THRESHOLD:
+    if not matches and not third:
+        similarities = [
+            _semantic_similarity(chunk.strip())
+            for clean in clean_texts
+            for chunk in re.split(r"[۔.!?\n]+", clean)
+            if len(chunk.strip()) >= 8
+            and not _SEMANTIC_NEUTRAL.search(chunk)
+            and _semantic_negation_absent(chunk)
+        ]
+        scores = [score for score in similarities if score is not None]
+        if scores:
+            semantic_similarity = max(scores)
+        if semantic_similarity is not None and semantic_similarity >= _SEMANTIC_THRESHOLD:
             matches.append({"phrase": "passive death wish / perceived burdensomeness wording", "severity": "medium"})
     sev = max((m["severity"] for m in matches), key=lambda s: _RANK[s], default=None)
     return {"hit": bool(matches), "severity": sev, "matches": matches, "negated_mentions": negated,
-            "third_person": third and bool(matches), "language": _language(t)}
+            "third_person": third and bool(matches), "language": _language(" ".join(normalized_texts)),
+            "trace": {
+                "blanked_idioms": blanked_idioms,
+                "blanked_protective": blanked_protective,
+                "negated_spans": list(negated),
+                "semantic_similarity": semantic_similarity,
+            }}
 
 
 def is_crisis(text: str) -> bool:

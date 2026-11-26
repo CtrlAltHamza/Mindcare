@@ -19,6 +19,9 @@ from .labels import COMMON
 MODS = ["text", "vision", "audio"]                      # must match ml/fusion/stack.py
 PRIOR_WEIGHT = {"text": 1.0, "vision": 0.7, "audio": 0.9}   # fallback prior: facial expression is weaker evidence of inner state
 
+# Cumulative probability mass covered by `prediction_set` (top-p set over the fused distribution).
+PREDICTION_SET_MASS = float(os.environ.get("MINDCARE_PREDICTION_SET_MASS", "0.85"))
+
 # States in COMMON that align with distress / low-mood / high-tension behavioral indicators
 _DISTRESS_STATES = {"sad", "sadness", "fear", "anger", "angry", "anxious", "distress", "depressed"}
 _POSITIVE_STATES = {"happy", "happiness", "joy"}
@@ -150,11 +153,33 @@ class LateFusion:
             "printable_multimodal_report": "\n".join(lines),
         }
 
+    @staticmethod
+    def _prediction_set(vec: np.ndarray, mass: float = PREDICTION_SET_MASS) -> List[str]:
+        """Smallest set of labels whose fused probability mass reaches `mass` (default 0.85).
+        Descriptive set output (top-p). NOT a calibrated split-conformal set: no coverage
+        guarantee until a held-out calibration split is used to pick the threshold."""
+        labels, cum = [], 0.0
+        for i in np.argsort(-vec):
+            labels.append(COMMON[int(i)])
+            cum += float(vec[i])
+            if cum >= mass:
+                break
+        return labels
+
+    @staticmethod
+    def _reliability(value) -> float:
+        try:
+            r = float(value)
+        except (TypeError, ValueError):
+            return 1.0
+        return float(np.clip(r, 0.0, 1.0)) if np.isfinite(r) else 1.0
+
     def fuse(
         self,
         modal: Dict[str, Optional[np.ndarray]],
         crisis: Optional[dict] = None,
         visual_obs: Optional[dict] = None,
+        reliabilities: dict[str, float] | None = None,
     ) -> Dict:
         present = {m: p for m, p in modal.items() if p is not None}
         per = {m: {"label": COMMON[int(np.argmax(p))], "confidence": round(float(np.max(p)), 3)} for m, p in present.items()}
@@ -164,10 +189,12 @@ class LateFusion:
             out.update({"state": "crisis", "confidence": 0.96, "urgent": True, "abstain": False, "method": "crisis_override",
                         "crisis": {"severity": crisis.get("severity"), "third_person": crisis.get("third_person"),
                                    "phrases": [m["phrase"] for m in crisis.get("matches", [])][:5]}})
+            out.update({"selected_emotion": "crisis", "prediction_set": ["crisis"]})
             return out
         if not present:                                                      # 2. nothing to fuse
             out.update({"state": None, "confidence": 0.0, "abstain": True, "method": None,
                         "notes": ["No usable input from any modality (e.g. no face found, speech not recognised, text unsupported)."]})
+            out.update({"selected_emotion": None, "prediction_set": []})
             return out
         if self.stacker is not None:                                         # 3a. trained stacker
             clf = self.stacker["model"]
@@ -177,15 +204,34 @@ class LateFusion:
                 vec[COMMON.index(c)] = p
             out["method"] = "stacker"
         else:                                                                # 3b. confidence-weighted average
-            w = {m: PRIOR_WEIGHT[m] * float(np.max(p)) for m, p in present.items()}
-            vec = sum(w[m] * present[m] for m in present) / max(sum(w.values()), 1e-9)
-            out["method"] = "weighted_average"
+            # 3b. reliability-gated LOG-OPINION POOL (product of experts):
+            #     log p_fused = sum_m w_m * log(clip(p_m, 1e-4, 1)),  w_m = PRIOR[m] * reliability[m]
+            #     then softmax. A modality is down-weighted by its prior AND by how trustworthy this
+            #     particular input was (face found, voiced speech, enough words) -- never by how
+            #     confident it sounds, so an over-confident model cannot out-vote a reliable one.
+            reliabilities = reliabilities or {}
+            w = {m: PRIOR_WEIGHT.get(m, 1.0) * self._reliability(reliabilities.get(m, 1.0)) for m in present}
+            if sum(w.values()) <= 1e-9:
+                vec = np.full(len(COMMON), 1.0 / len(COMMON))        # no reliable evidence -> flat -> abstain
+                out["notes"].append("Every supplied modality had zero reliability (e.g. no face found, no voiced speech).")
+            else:
+                log_pool = np.zeros(len(COMMON))
+                for m in present:
+                    log_pool += w[m] * np.log(np.clip(np.asarray(present[m], dtype=float), 1e-4, 1.0))
+                log_pool -= log_pool.max()
+                vec = np.exp(log_pool)
+                vec /= vec.sum()
+            out["method"] = "log_opinion_pool"
+            out["modality_weights"] = {m: round(w[m], 3) for m in present}
         top = int(np.argmax(vec))
         out.update({"state": COMMON[top], "confidence": round(float(vec[top]), 3),
                     "probabilities": {c: round(float(v), 3) for c, v in zip(COMMON, vec)}})
         if out["confidence"] < self.threshold:                               # 4. abstain
             out.update({"abstain": True, "state": "uncertain"})
             out["notes"].append(f"Top confidence {out['confidence']:.2f} is below the abstain threshold {self.threshold:.2f}; please give more input.")
+        out["selected_emotion"] = out["state"]
+        out["prediction_set"] = self._prediction_set(vec)
+        out["prediction_set_mass"] = PREDICTION_SET_MASS
         confident = [(m, per[m]["label"]) for m in per if per[m]["confidence"] >= 0.5]
         
         if len(confident) >= 2 and len({l for _, l in confident}) > 1:       # 5. honest disagreement

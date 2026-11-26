@@ -161,6 +161,25 @@ def test_clinical_report_uses_dedicated_text_indicators():
     }
 
 
+def test_clinical_report_includes_visual_description_and_recognized_transcript():
+    report = generate_clinical_report({
+        "vision": {"visual_description": "1 face detected · primary facial expression: sad (44%)"},
+        "audio": {"asr": {"text": "مجھے سکون چاہیے"}},
+    }, {}, None)
+
+    assert report["visual_description"] == (
+        "1 face detected · primary facial expression: sad (44%)"
+    )
+    assert report["audio_transcript"] == "مجھے سکون چاہیے"
+
+
+def test_audio_transcript_extractor_supports_asr_response_shapes():
+    assert A._recognized_audio_transcript({"transcript": "recognized words"}) == "recognized words"
+    assert A._recognized_audio_transcript({"transcription": {"text": "recognized words"}}) == "recognized words"
+    assert A._recognized_audio_transcript({"urdu_transcript": "اردو الفاظ"}) == "اردو الفاظ"
+    assert A._recognized_audio_transcript({"asr": {"text": "spoken words"}}) == "spoken words"
+
+
 def test_clinical_report_adds_ranked_scale_correlates_when_provided():
     long_snippet = ("word " * 100) + "partial"
     matches = [
@@ -317,9 +336,67 @@ def test_analyze_text_with_fake_model_and_crisis_override(monkeypatch):
     assert ok["fusion"]["state"] == "happy" and ok["fusion"]["modalities_used"] == ["text"]
     assert ok["clinical_report"]["stepped_care"]["tier"] == "LOW_ROUTINE"
     assert "clinical_indicators" in ok["per_modality"]["text"]
+    assert ok["per_modality"]["text"]["input_text"] == "I had a lovely day"
     cr = c.post("/api/v1/analyze", json={"text": "I want to kill myself"}).get_json()["result"]
     assert cr["fusion"]["state"] == "crisis" and cr["safety_notice"]            # model said 'happy' but safety wins
     assert cr["clinical_report"]["stepped_care"]["tier"] == "CRISIS_IMMEDIATE"
+
+
+def test_analyze_uses_empty_journal_for_spoken_urdu_transcript(monkeypatch):
+    from modules.text import urdu_sentiment
+
+    spoken_text = "mujhe bohat tension hai"
+
+    class EmptyRag:
+        def query(self, question, top_k):
+            return {"sources": []}
+
+    monkeypatch.setattr(
+        A.inference,
+        "analyze_audio_path",
+        lambda *args, **kwargs: {
+            "transcript": {"text": spoken_text},
+            "emotion": "sad",
+            "confidence": 0.8,
+            "probabilities": {"sad": 0.8, "happy": 0.2},
+        },
+    )
+    monkeypatch.setattr(urdu_sentiment, "is_urdu_text", lambda text: True)
+    monkeypatch.setattr(
+        urdu_sentiment,
+        "analyze_urdu_sentiment",
+        lambda text: {
+            "selected_emotion": "sad",
+            "emotion_confidence": 0.8,
+            "emotion_probabilities": {"sad": 0.8, "happy": 0.2},
+        },
+    )
+    monkeypatch.setattr(
+        A,
+        "predict_pipeline",
+        lambda value: pytest.fail(f"empty journal text reached text inference: {value!r}"),
+    )
+    monkeypatch.setattr(A, "get_rag_pipeline", EmptyRag)
+
+    response = A.app.test_client().post(
+        "/api/analyze",
+        data={"audio": (_wav(), "speech.wav")},
+        content_type="multipart/form-data",
+    )
+
+    result = response.get_json()["result"]
+    assert response.status_code == 200
+    assert result["per_modality"]["audio"]["transcript"] == spoken_text
+    assert result["per_modality"]["text"]["input_text"] == spoken_text
+    assert result["per_modality"]["text"]["transcribed_from_audio"] is True
+    indicators = result["per_modality"]["text"]["clinical_indicators"]
+    assert {
+        "anhedonia_language_score",
+        "cognitive_distortion_rate",
+        "linguistic_worry_index",
+    }.issubset(indicators)
+    assert "text" in result["fusion"]["modalities_used"]
+    assert result["clinical_report"]["audio_transcript"] == spoken_text
 
 
 def test_analyze_requires_some_input_and_validates():

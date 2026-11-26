@@ -37,3 +37,16 @@ test('submits journal behavior and completed Stroop latency to the v1 analysis e
 
   global.fetch = originalFetch;
 });
+
+test('loads a demo journal preset and updates live typing metrics', () => {
+  render(<AnalysisViewPage />);
+  const journal = screen.getByRole('textbox', { name: /journal text/i });
+
+  fireEvent.click(screen.getByRole('button', { name: 'Exam Burnout (Roman Urdu/EN)' }));
+  expect(journal.value).toMatch(/Finals aa rahe hain/);
+  expect(screen.getByText(/words · 0 WPM/)).toBeInTheDocument();
+
+  fireEvent.keyDown(journal, { key: 'T' });
+  fireEvent.change(journal, { target: { value: 'A new sentence with five words' } });
+  expect(screen.getByText(/6 words · \d+ WPM/)).toBeInTheDocument();
+});

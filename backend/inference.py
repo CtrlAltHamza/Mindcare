@@ -24,6 +24,7 @@ import os
 import re
 import threading
 import time
+import tempfile
 import unicodedata
 import urllib.request
 import uuid
@@ -965,6 +966,7 @@ class FaceRecord:
     enhanced: bool
     vec: np.ndarray
     interpolated: bool = False
+    attention_regions: Optional[Dict[str, float]] = None
 
     def _g(self, name):
         return _finite(self.vec[_FI[name]])
@@ -1000,6 +1002,7 @@ class FaceRecord:
             "ghost": self.ghost, "profile_cascade": self.profile,
             "quality": {"blurred": self.blurred, "unsharp_applied": self.enhanced, "interpolated": self.interpolated,
                         "sharpness_log": r(self._g("log_sharp")), "brightness": r(self._g("brightness"))},
+            "attention_regions": self.attention_regions,
         }
 
 
@@ -1110,7 +1113,10 @@ class EmotionClassifier:
         with torch.inference_mode():
             return torch.softmax(self.model(**inp).logits, dim=-1).cpu().numpy()
 
-    def classify(self, crops_bgr: List[np.ndarray]) -> List[np.ndarray]:
+    def classify_with_details(
+        self,
+        crops_bgr: List[np.ndarray],
+    ) -> List[Tuple[np.ndarray, Optional[Dict[str, float]]]]:
         nan = np.full(7, np.nan, np.float32)
         if not crops_bgr:
             return []
@@ -1123,14 +1129,17 @@ class EmotionClassifier:
                 out = []
                 for r in _m.classify_faces_batch(crops_bgr):
                     v = np.array([float(r["probabilities"].get(l, 0.0)) for l in FER_LABELS], np.float32)
-                    out.append(v / max(float(v.sum()), 1e-8))
+                    out.append((
+                        v / max(float(v.sum()), 1e-8),
+                        r.get("attention_regions"),
+                    ))
                 return out
             except Exception as exc:
                 self.error = str(exc)
                 logger.warning("Face-emotion model unavailable (%s).", exc)
-                return [nan.copy() for _ in crops_bgr]
+                return [(nan.copy(), None) for _ in crops_bgr]
         if not self.available():
-            return [nan.copy() for _ in crops_bgr]
+            return [(nan.copy(), None) for _ in crops_bgr]
         cv2 = _cv2()
         from PIL import Image
         try:
@@ -1145,11 +1154,14 @@ class EmotionClassifier:
                 for j, p in enumerate(row):
                     if self._order[j] >= 0:
                         v[self._order[j]] = p
-                out.append(v / max(v.sum(), 1e-8))
+                out.append((v / max(v.sum(), 1e-8), None))
             return out
         except Exception as exc:
             logger.warning("Emotion inference failed: %s", exc)
-            return [nan.copy() for _ in crops_bgr]
+            return [(nan.copy(), None) for _ in crops_bgr]
+
+    def classify(self, crops_bgr: List[np.ndarray]) -> List[np.ndarray]:
+        return [probs for probs, _ in self.classify_with_details(crops_bgr)]
 
 
 # ── tracker / session ─────────────────────────────────────────────────────────
@@ -1319,13 +1331,41 @@ class VisionEngine:
                 if crop.size:
                     crops.append(crop)
                     crop_rec.append((rec, tr))
-        for (rec, tr), probs in zip(crop_rec, self.emotion.classify(crops)):
+        try:
+            from modules.image_emotion.model import smooth_emotion_sequence
+        except ImportError:
+            smooth_emotion_sequence = None
+        for (rec, tr), (probs, attention_regions) in zip(
+            crop_rec,
+            self.emotion.classify_with_details(crops),
+        ):
             if np.all(np.isfinite(probs)):
                 yaw = rec.vec[_FI["yaw"]]
                 w_pose = max(0.15, math.cos(math.radians(min(abs(yaw), 85.0))) ** 2) if np.isfinite(yaw) else 1.0
                 a = EMA_ALPHA * w_pose * (0.4 if rec.blurred else 1.0)
-                tr.ema = probs.copy() if tr.ema is None else (1 - a) * tr.ema + a * probs
+                if tr.ema is None:
+                    tr.ema = probs.copy()
+                elif smooth_emotion_sequence is not None:
+                    previous = {
+                        label: float(tr.ema[index])
+                        for index, label in enumerate(FER_LABELS)
+                    }
+                    current = {
+                        label: float(probs[index])
+                        for index, label in enumerate(FER_LABELS)
+                    }
+                    smoothed = smooth_emotion_sequence(
+                        [previous, current],
+                        alpha=a,
+                    )
+                    tr.ema = np.array(
+                        [smoothed[label] for label in FER_LABELS],
+                        dtype=np.float32,
+                    )
+                else:
+                    tr.ema = (1 - a) * tr.ema + a * probs
                 rec.vec[:7] = tr.ema
+            rec.attention_regions = attention_regions
         if sess.stream:                                              # live webcam: nan-aware EMA smoothing
             smooth_dims = [_FI[k] for k in ("yaw", "pitch", "roll", "mouth_open", "mouth_width", "eye_open",
                                             "brow_raise", "face_aspect")]
@@ -1358,6 +1398,7 @@ class VisionEngine:
             result.update(extra)
         if not recs:
             result.update({"face_detected": False, "emotion": None, "confidence": 0.0, "probabilities": {},
+                           "attention_regions": None,
                            "faces": [], "reason": "No face detected (frontal, profile and upscaled passes all failed)."})
             return result, []
         recs.sort(key=lambda r: -(r.det_score * r.box[2] * r.box[3]))
@@ -1368,6 +1409,7 @@ class VisionEngine:
             "emotion": prim["emotion"] if have_emotion else "unavailable",
             "confidence": prim["confidence"], "probabilities": prim["probabilities"],
             "pose": prim["pose"], "geometry": prim["geometry"], "quality": prim["quality"],
+            "attention_regions": prim["attention_regions"],
             "reason": None if have_emotion else
             f"Face found and pose/geometry computed, but the expression model is not loaded ({self.emotion.error}).",
         })
@@ -1725,7 +1767,7 @@ class UrduSpeechEngine:
                     it, _info = self.model.transcribe(
                         wave, language=o["language"], task=o["task"], beam_size=o["beam_size"], best_of=o["best_of"],
                         temperature=list(o["temperature"]), condition_on_previous_text=False,
-                        vad_filter=True, vad_parameters={"min_silence_duration_ms": o["vad_min_silence_ms"],
+                        vad_filter=False, vad_parameters={"min_silence_duration_ms": o["vad_min_silence_ms"],
                                                          "speech_pad_ms": o["vad_speech_pad_ms"]},
                         no_speech_threshold=o["no_speech_threshold"], compression_ratio_threshold=o["compression_ratio_threshold"],
                         log_prob_threshold=o["logprob_threshold"], initial_prompt=o["initial_prompt"], word_timestamps=True)
@@ -2098,7 +2140,7 @@ def _fusion_timeline(wins: List[dict]) -> List[dict]:
 
 
 def analyze_audio_path(path: str, asset_id: Optional[str] = None, asr: bool = True,
-                       include_windows: bool = True) -> dict:
+                       include_windows: bool = True, language: Optional[str] = None) -> dict:
     t0 = time.time()
     wave, sr, duration = load_audio_any(path)
     quality = assess_audio_quality(wave)
@@ -2112,7 +2154,21 @@ def analyze_audio_path(path: str, asset_id: Optional[str] = None, asr: bool = Tr
            audio_quality=quality["label"])
     text_trace = analyze_text_safe(text) if text else None
     emb = get_embedder().encode([text])[0] if text else None
-    ser = _ser.predict(wave) if quality["ok"] else None
+    is_urdu = isinstance(language, str) and language.strip().lower() in ("ur", "urdu")
+    ser_model = "wav2vec2_english_ser"
+    if quality["ok"] and is_urdu:
+        from modules.audio_emotion.predictor import predict_waveform
+
+        audio_emotion = predict_waveform(wave, sr, language="urdu")
+        ser = audio_emotion.get("probabilities") if audio_emotion.get("status") == "success" else None
+        ser_model = audio_emotion.get("backend_used") or "urdu_audio_emotion"
+        if ser is None:
+            logger.warning(
+                "Urdu-aware audio emotion analysis returned no probabilities: %s",
+                audio_emotion.get("reason") or audio_emotion.get("status"),
+            )
+    else:
+        ser = _ser.predict(wave) if quality["ok"] else None
     fus = get_fusion().predict(None, vec, emb)
     wins = None
     if include_windows:
@@ -2124,7 +2180,7 @@ def analyze_audio_path(path: str, asset_id: Optional[str] = None, asr: bool = Tr
         emotion, conf, probs, model = e["label"], e["confidence"], e["probabilities"], "multimodal_fusion"
     elif ser:
         k = max(ser, key=ser.get)
-        emotion, conf, probs, model = k, round(ser[k], 4), {a: round(b, 4) for a, b in ser.items()}, "wav2vec2_english_ser"
+        emotion, conf, probs, model = k, round(ser[k], 4), {a: round(b, 4) for a, b in ser.items()}, ser_model
     result = {
         "asset_id": asset_id, "language": "ur", "duration": round(duration, 3), "audio_quality": quality["label"],
         "quality": quality,
@@ -2139,7 +2195,7 @@ def analyze_audio_path(path: str, asset_id: Optional[str] = None, asr: bool = Tr
         # legacy keys for existing audio pages
         "emotion": emotion, "confidence": conf, "probabilities": probs, "model": model,
         "timestamp": _utc(), "disclaimer": DIAGNOSTIC_DISCLAIMER, "is_diagnosis": False,
-        "ser_note": "Baseline SER model is English-trained; treat as low reliability for Urdu." if ser else None,
+        "ser_note": "Baseline SER model is English-trained; treat as low reliability for Urdu." if ser and not is_urdu else None,
         "processing_sec": round(time.time() - t0, 2),
     }
     if asset_id:
@@ -2151,29 +2207,195 @@ def analyze_audio_path(path: str, asset_id: Optional[str] = None, asr: bool = Tr
 def analyze_video_multimodal(video_path: str, audio_path: Optional[str] = None, asset_id: Optional[str] = None,
                              asr: bool = True) -> dict:
     t0 = time.time()
-    va = get_vision().analyze_video(video_path)
-    wave, sr, audio_note = None, TARGET_SR, None
-    try:
-        wave, sr, _ = load_audio_any(audio_path or video_path)
-    except Exception as exc:
-        audio_note = f"No audio analysed: {exc}"
-    tr = get_asr().transcribe(wave, sr) if (wave is not None and asr) else {"text": "", "segments": []}
-    text = tr["text"]
+    from modules.smart_room import SmartRoomSession, extract_audio_track
+    from modules.triage_agent import MultimodalTriageAgent
+
+    def probe_media(video_path: str, audio_path: Optional[str], typed_text: str) -> dict:
+        diagnostics = []
+        smart_room_result = None
+        try:
+            smart_room_result = SmartRoomSession(
+                video_path=video_path,
+                scene_change_hamming_threshold=3,
+                keep_alive_interval_sec=2.0,
+                min_gap_between_keeps_sec=0.3,
+                grid_rows=4,
+                grid_cols=4,
+                keep_workspace_files=False,
+            ).run()
+        except Exception as exc:
+            logger.warning("SmartRoom key-frame extraction failed: %s", exc)
+            diagnostics.append(f"Video quality probe failed: {exc}")
+        if audio_path and isinstance(smart_room_result, dict):
+            smart_room_result["diagnostics"] = [
+                item for item in smart_room_result.get("diagnostics", [])
+                if item != "No audio stream found in video"
+            ]
+
+        source_path = audio_path
+        temporary_audio_path = None
+        if not source_path:
+            try:
+                fd, temporary_audio_path = tempfile.mkstemp(
+                    suffix=".wav", prefix="mindcare_video_audio_"
+                )
+                os.close(fd)
+                if extract_audio_track(video_path, temporary_audio_path):
+                    source_path = temporary_audio_path
+                else:
+                    if (smart_room_result or {}).get("audio_stream_found") is False:
+                        diagnostics.append("No audio stream found in video")
+                    else:
+                        diagnostics.append("Audio stream could not be extracted or verified")
+            except Exception as exc:
+                logger.warning("Embedded audio extraction failed: %s", exc)
+                diagnostics.append(f"Audio could not be extracted from video: {exc}")
+
+        wave, sample_rate, audio_quality = None, TARGET_SR, None
+        audio_reason = None
+        if source_path:
+            try:
+                wave, sample_rate, _ = load_audio_any(source_path)
+                audio_quality = assess_audio_quality(wave)
+                if not audio_quality["ok"]:
+                    if audio_quality["rms"] < 0.003:
+                        diagnostics.append("Audio silent or very low volume")
+                    else:
+                        diagnostics.append(f"Audio quality is poor ({audio_quality['label']})")
+            except Exception as exc:
+                audio_reason = f"Audio could not be analyzed: {exc}"
+                diagnostics.append(audio_reason)
+
+        return {
+            "smart_room": smart_room_result,
+            "audio_source_path": source_path,
+            "temporary_audio_path": temporary_audio_path,
+            "audio_waveform": wave,
+            "audio_sample_rate": sample_rate,
+            "audio_quality": audio_quality or {},
+            "audio_available": wave is not None,
+            "audio_reason": audio_reason,
+            "text_quality": {
+                "characters": len(str(typed_text or "").strip()),
+                "has_content": bool(str(typed_text or "").strip()),
+            },
+            "diagnostics": diagnostics,
+        }
+
+    def run_vision_tool(video_path: str, probe: dict) -> dict:
+        return get_vision().analyze_video(video_path)
+
+    def run_audio_asr_tool(probe: dict, asr: bool, asset_id: Optional[str]) -> dict:
+        return analyze_audio_path(
+            probe["audio_source_path"],
+            asset_id=asset_id,
+            asr=asr,
+            include_windows=False,
+        )
+
+    def run_text_emotion_tool(text: str, language: str) -> dict:
+        if language == "urdu_or_roman_urdu":
+            from modules.text.urdu_sentiment import analyze_urdu_sentiment
+
+            return analyze_urdu_sentiment(text)
+        result = analyze_text_safe(text)
+        return result or {"status": "unavailable", "reason": "English text analysis model is unavailable"}
+
+    def run_crisis_safety_tool(typed_text: str, transcript: str) -> dict:
+        from modules.safety.crisis import detect
+
+        return detect(typed_text, extra_texts=[transcript] if transcript else [])
+
+    agent = MultimodalTriageAgent(
+        tools={
+            "probe_media": probe_media,
+            "run_vision_tool": run_vision_tool,
+            "run_audio_asr_tool": run_audio_asr_tool,
+            "run_text_emotion_tool": run_text_emotion_tool,
+            "run_crisis_safety_tool": run_crisis_safety_tool,
+        }
+    )
+    result = agent.plan_and_execute(
+        video_path=video_path,
+        audio_path=audio_path,
+        asr=asr,
+        asset_id=asset_id,
+    )
+    probe = result["probe"]
+    if probe.get("temporary_audio_path"):
+        try:
+            os.unlink(probe["temporary_audio_path"])
+        except FileNotFoundError:
+            pass
+        except Exception as exc:
+            logger.warning("Could not clean extracted audio temp file: %s", exc)
+
+    smart_room_result = probe.get("smart_room")
+    va = result.get("vision")
+    if not isinstance(va, dict):
+        smart_room_duration = (smart_room_result or {}).get("duration_sec", 0.0)
+        va = {
+            "summary": {
+                "status": "unavailable",
+                "duration_sec": smart_room_duration,
+                "tracked_people": 0,
+                "timeline": [],
+                "reason": "Vision analysis was unavailable; see agent_trace for details.",
+                "disclaimer": DIAGNOSTIC_DISCLAIMER,
+                "is_diagnosis": False,
+            },
+            "primary_records": [],
+            "vision_vector": None,
+            "duration": smart_room_duration,
+        }
+
+    wave = probe.get("audio_waveform")
+    sr = probe.get("audio_sample_rate", TARGET_SR)
+    audio_analysis = result.get("audio")
+    transcript = (audio_analysis or {}).get("transcript") or {
+        "text": "",
+        "segments": [],
+        "error": probe.get("audio_reason"),
+    }
+    text = transcript.get("text", "") if isinstance(transcript, dict) else ""
+    tr_segments = transcript.get("segments", []) if isinstance(transcript, dict) else []
+    audio_quality = probe.get("audio_quality") or {}
     a_vec = feats = None
-    if wave is not None:
+    if wave is not None and audio_quality.get("ok"):
         a_vec, feats = extract_acoustic_features(wave, sr, word_count=len(text.split()) or None)
         banner("URDU TONE / PROSODY FEATURES PROCESSED (video audio track)", asset_id=asset_id or "-",
                f0_mean_hz=round(feats["f0_mean"], 1), transcript_chars=len(text))
     emb = get_embedder().encode([text])[0] if text else None
-    fus = get_fusion().predict(va["vision_vector"], a_vec, emb)
-    wins = build_multimodal_windows(va["primary_records"], wave, sr, tr.get("segments", []), va["duration"], 5.0, 2.5)
-    res = dict(va["summary"])
-    res.update({"asset_id": asset_id, "audio_note": audio_note, "transcript": {"text": text, "segments": tr.get("segments", []),
-                "backend": tr.get("backend"), "error": tr.get("error")},
-                "prosody": summarize_prosody(feats) if feats else None, "fusion": fus, "fusion_timeline": _fusion_timeline(wins),
-                "safety_notice": SAFETY_NOTICE if (text and safety_hit(text)) else None, "processing_sec": round(time.time() - t0, 2)})
+    fus = get_fusion().predict(va.get("vision_vector"), a_vec, emb)
+    duration = va.get("duration") or (smart_room_result or {}).get("duration_sec", 0.0)
+    wins = build_multimodal_windows(
+        va.get("primary_records"), wave, sr, tr_segments, duration, 5.0, 2.5
+    )
+    res = dict(va.get("summary") or {})
+    crisis_result = result.get("crisis") or {}
+    res.update({
+        "asset_id": asset_id,
+        "audio_note": probe.get("audio_reason"),
+        "transcript": transcript,
+        "audio_analysis": audio_analysis,
+        "text_analysis": result.get("text"),
+        "crisis": crisis_result,
+        "prosody": summarize_prosody(feats) if feats else None,
+        "fusion": fus,
+        "fusion_timeline": _fusion_timeline(wins),
+        "key_frames": (smart_room_result or {}).get("observations", []),
+        "smart_room": smart_room_result,
+        "diagnostics": result["diagnostics"],
+        "agent_trace": result["agent_trace"],
+        "safety_notice": SAFETY_NOTICE if crisis_result.get("hit") else None,
+        "processing_sec": round(time.time() - t0, 2),
+    })
     if asset_id:
-        get_registry().update(asset_id, status="analyzed", analysis={"kind": "video", "people": res["tracked_people"], "at": _utc()})
+        get_registry().update(
+            asset_id,
+            status="analyzed",
+            analysis={"kind": "video", "people": res.get("tracked_people", 0), "at": _utc()},
+        )
     return res
 
 

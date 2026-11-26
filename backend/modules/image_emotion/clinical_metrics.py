@@ -63,6 +63,15 @@ def compute_visual_clinical_indicators(
         _norm(au04), _norm(au06), _norm(au07), _norm(au12), _norm(au15)
     )
 
+    def _context_score(*names: str) -> float:
+        values = []
+        for name in names:
+            try:
+                values.append(max(0.0, min(1.0, float((probabilities or {}).get(name, 0.0)))))
+            except (TypeError, ValueError):
+                continue
+        return max(values, default=0.0)
+
     evidence: List[str] = []
 
     # ── 1. Affective Flatness (Emotional Blunting) ───────────────────────────
@@ -108,6 +117,15 @@ def compute_visual_clinical_indicators(
         if posture_score > 0.50:
             evidence.append(f"Forward torso flexion detected ({torso_deg} deg)")
 
+    head_pitch = (pose_features or {}).get(
+        "head_pitch_deg", (pose_features or {}).get("downward_pitch_deg")
+    )
+    if head_pitch is not None:
+        pitch_score = max(0.0, min(1.0, (float(head_pitch) - 8.0) / 27.0))
+        slump_weights.append((pitch_score, 0.20))
+        if pitch_score > 0.35:
+            evidence.append(f"Downward head pitch detected ({head_pitch} deg)")
+
     speed = (temporal_features or {}).get("movement_speed_px_per_sec")
     if speed is not None:
         # Very low movement speed (<15 px/s) maps to motor retardation
@@ -118,14 +136,21 @@ def compute_visual_clinical_indicators(
     psychomotor_slumping = round(sum(v * w for v, w in slump_weights) / max(total_w, 1e-6), 3)
 
     # ── 3. Masked Affect (Non-Duchenne / Forced Smile) ───────────────────────
-    # Classic FACS finding: mouth smiles (AU12 high) while eyes remain unengaged (AU06 low)
+    # A mouth smile is more salient when it co-occurs with independent distress cues.
     masked_affect = 0.0
     if au_avail and n_au12 is not None and n_au06 is not None:
-        if n_au12 > 0.45 and (n_au12 - n_au06) > 0.25:
-            masked_affect = round(min(1.0, (n_au12 - n_au06) * 1.4), 3)
-            evidence.append(
-                f"Non-Duchenne smile asymmetry (AU12={n_au12:.2f} vs AU06={n_au06:.2f})"
-            )
+        asymmetry = max(0.0, (n_au12 - n_au06) * 1.4)
+        distress = _context_score(
+            "sad", "fear", "anger", "distress", "text_distress", "audio_distress"
+        )
+        if n_au12 > 0.45 and (asymmetry > 0.25 or distress > 0.35):
+            masked_affect = round(min(1.0, max(asymmetry, min(n_au12, distress) * 0.8)), 3)
+            if asymmetry > 0.25:
+                evidence.append(
+                    f"Non-Duchenne smile asymmetry (AU12={n_au12:.2f} vs AU06={n_au06:.2f})"
+                )
+            if distress > 0.35:
+                evidence.append("Elevated smile activity concurrent with sad/distress indicators")
 
     # ── 4. Upper-Face Tension / Hyperarousal ─────────────────────────────────
     tension_parts = [(anger_p + fear_p), 0.50]
@@ -145,6 +170,6 @@ def compute_visual_clinical_indicators(
         "masked_affect": masked_affect,
         "upper_face_tension": upper_face_tension,
         "au_grounded": au_avail,
-        "pose_grounded": torso_deg is not None,
+        "pose_grounded": torso_deg is not None or head_pitch is not None,
         "evidence": evidence,
     }

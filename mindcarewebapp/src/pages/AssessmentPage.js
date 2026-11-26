@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import AnalysisView, { API_BASE, analyzeText, apiRequest } from '../pages/AnalysisViewPage';
+import GlossaryInfo from '../components/ClinicalGlossary';
 import './RolePortalPages.css';
 
 // 24 negation-heavy / mixed-sentiment / symptom-rich stress-test sentences (click to load)
@@ -105,6 +106,9 @@ function ClinicalScales() {
     return (
         <section className="glass-card" style={{ padding: 24 }}>
             <h2 style={{ marginTop: 0 }}>Clinical scales</h2>
+            <p style={{ color: '#CBD5E1', fontSize: 13 }}>
+                PHQ-9 <GlossaryInfo term="PHQ-9" /> · GAD-7 <GlossaryInfo term="GAD-7" /> · PSS-10 <GlossaryInfo term="PSS-10" />
+            </p>
             <p style={{ color: '#94A3B8' }}>
                 Screening responses describe recent experiences and do not provide a diagnosis.
             </p>

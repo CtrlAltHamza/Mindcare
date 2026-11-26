@@ -24,6 +24,8 @@ import joblib
 from sentence_transformers import SentenceTransformer
 from typing import Dict, List, Tuple, Optional
 
+from ..safety.crisis import detect as detect_crisis
+
 # ──────────────────────────────────────────────────────────────────────────────
 # Clinical Keyword Lexicon
 # ──────────────────────────────────────────────────────────────────────────────
@@ -98,6 +100,12 @@ NEGATION_CONTEXTS = [
 ]
 
 TEMPERATURE = 1.5
+
+# Ambiguous phrases escalate only when a first-person pronoun precedes them, so
+# "I have no more hope" / "this is my last day" count but "no more homework" does not.
+AMBIGUOUS_KEYWORDS = {'no more', 'last day'}
+FIRST_PERSON_TOKENS = {'i', 'me', 'my', 'myself', 'im', "i'm", 'ive', "i've", 'mine'}
+FIRST_PERSON_WINDOW = 6   # tokens looked back from the phrase
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Neural network architectures — MUST match notebook exactly
@@ -362,19 +370,45 @@ class MindCarePredictor:
 
     def _keyword_check(self, text: str) -> Tuple[int, List[Dict], bool]:
         text_lower = text.lower()
-        is_negated = any(neg in text_lower for neg in self.negation_contexts)
-        phrases    = self._extract_ngrams(text_lower, n=3)
+        words = text_lower.split()
+
+        # Token spans of idiom/negation contexts ("dying laughing", "killing it", ...).
+        # A keyword is discounted ONLY if it overlaps such a span. An unrelated phrase
+        # elsewhere in the text ("this song", "this movie") never suppresses it.
+        neg_spans = []
+        for neg in self.negation_contexts:
+            ntoks = neg.lower().split()
+            n = len(ntoks)
+            if n == 0:
+                continue
+            for i in range(len(words) - n + 1):
+                if words[i:i + n] == ntoks:
+                    neg_spans.append((i, i + n))
+        is_negated = bool(neg_spans)          # informational flag only
+
         matched, max_level = [], 0
         for category, info in self.crisis_keywords.items():
-            for word in info['words']:
-                for phrase in phrases:
-                    if word == phrase:
-                        matched.append({'keyword': word, 'category': category,
-                                        'level': info['min_level']})
-                        max_level = max(max_level, info['min_level'])
-        if is_negated and max_level > 0:
-            max_level = max(0, max_level - 2)
+            for kw in info['words']:
+                kw_tokens = kw.split()
+                n = len(kw_tokens)
+                if n == 0 or n > 3:
+                    continue
+                for i in range(len(words) - n + 1):
+                    if words[i:i + n] != kw_tokens:
+                        continue
+                    if kw in AMBIGUOUS_KEYWORDS and not self._first_person_before(words, i):
+                        continue
+                    if any(i < e and s < i + n for s, e in neg_spans):
+                        continue
+                    matched.append({'keyword': kw, 'category': category,
+                                    'level': info['min_level']})
+                    max_level = max(max_level, info['min_level'])
         return max_level, matched, is_negated
+
+    @staticmethod
+    def _first_person_before(words: List[str], idx: int) -> bool:
+        window = words[max(0, idx - FIRST_PERSON_WINDOW):idx]
+        return any(w in FIRST_PERSON_TOKENS for w in window)
 
     # ── ML inference ──────────────────────────────────────────────────────────
 
@@ -475,18 +509,25 @@ class MindCarePredictor:
         else:                     ml_level = int(np.argmax(ml_probs))
 
         # Layer 3: Final level (keyword safety override)
-        if is_negated:
-            final_level = ml_level
-        elif kw_min_level > ml_level:
+        if kw_min_level > ml_level:
             gap = kw_min_level - ml_level
             final_level = ml_level + 2 if gap >= 3 else ml_level + 1 if gap == 2 else kw_min_level
         else:
             final_level = ml_level
 
+        # Layer 4: shared crisis detector = un-overridable severity floor
+        crisis = detect_crisis(text)
+        pre_floor_level = final_level
+        if crisis["severity"] == "high":
+            final_level = max(final_level, 6)
+        elif crisis["severity"] == "medium":
+            final_level = max(final_level, 5)
+        safety_floor_applied = final_level > pre_floor_level
+
         final_level = max(0, min(final_level, self.num_classes - 1))
 
         # Adjust probability vector if override raised the level
-        override_applied = (final_level > ml_level) and not is_negated
+        override_applied = final_level > ml_level
         if override_applied:
             adjusted = ml_probs.copy()
             adjusted[final_level] = max(adjusted[final_level], adjusted[ml_level] * 0.6 + 0.4)
@@ -519,6 +560,9 @@ class MindCarePredictor:
             'keyword_override':  override_applied,
             'matched_keywords':  [k['keyword'] for k in matched_kws],
             'negation_detected': is_negated,
+            'safety_floor_applied': safety_floor_applied,
+            'crisis_detected':   bool(crisis.get('hit')),
+            'crisis_severity':   crisis.get('severity'),
         }
 
     def _empty(self) -> Dict:

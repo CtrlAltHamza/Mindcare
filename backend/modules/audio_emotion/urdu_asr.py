@@ -21,6 +21,7 @@ import os
 import re
 import threading
 import unicodedata
+from difflib import SequenceMatcher
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -47,10 +48,15 @@ _SPELLING = {"نہی": "نہیں", "نھیں": "نہیں", "نہین": "نہیں
 _AMBIGUOUS_NOT_FIXED = {"مین"}        # 'مین' is a real word (main) in English loans; only fixed when followed by a verb form
 _VERB_AFTER_MAIN = {"ہوں", "نے", "بہت", "کچھ", "نہیں", "بھی", "ہی", "اب", "آج"}
 
+_URDU_MLM_LOCK = threading.Lock()
+_URDU_MLM_LOADED = False
+_URDU_MLM: Optional[dict] = None
+
 
 def normalize_urdu(text: str) -> str:
     text = unicodedata.normalize("NFKC", str(text))
     text = "".join(_CHAR_MAP.get(c, c) for c in text)
+    text = re.sub("ےہ", "ہے", text)
     text = _DIACRITICS.sub("", text)
     return re.sub(r"\s+", " ", text).strip()
 
@@ -93,6 +99,231 @@ def _fix_spelling(text: str) -> str:
     return " ".join(toks)
 
 
+def _get_urdu_mlm() -> Optional[dict]:
+    """Load cached XLM-R MLM once, without attempting a network download."""
+    global _URDU_MLM_LOADED, _URDU_MLM
+    if _URDU_MLM_LOADED:
+        return _URDU_MLM
+
+    with _URDU_MLM_LOCK:
+        if _URDU_MLM_LOADED:
+            return _URDU_MLM
+        try:
+            import torch
+            from transformers import AutoModelForMaskedLM, AutoTokenizer
+
+            default_cache = os.path.join(
+                os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface")),
+                "hub",
+            )
+            if os.environ.get("HF_HUB_CACHE"):
+                default_cache = os.environ["HF_HUB_CACHE"]
+            cache_dirs = []
+            for path in (
+                os.path.join(os.getcwd(), "hf_cache"),
+                HF_CACHE_DIR,
+                default_cache,
+            ):
+                path = os.path.abspath(os.path.expanduser(path))
+                if path not in cache_dirs:
+                    cache_dirs.append(path)
+
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+            for cache_dir in cache_dirs:
+                try:
+                    tokenizer = AutoTokenizer.from_pretrained(
+                        "xlm-roberta-base",
+                        cache_dir=cache_dir,
+                        local_files_only=True,
+                    )
+                    model = AutoModelForMaskedLM.from_pretrained(
+                        "xlm-roberta-base",
+                        cache_dir=cache_dir,
+                        local_files_only=True,
+                    ).to(device).eval()
+                    _URDU_MLM = {
+                        "tokenizer": tokenizer,
+                        "model": model,
+                        "torch": torch,
+                        "device": device,
+                    }
+                    break
+                except Exception:
+                    continue
+        except Exception:
+            _URDU_MLM = None
+        finally:
+            _URDU_MLM_LOADED = True
+    return _URDU_MLM
+
+
+def reconstruct_urdu_asr_context(text: str) -> Tuple[str, List[dict]]:
+    """Reconstruct low-probability Urdu words with bidirectional XLM-R context."""
+    original_text = text
+    normalized = normalize_urdu(text)
+    mlm = _get_urdu_mlm()
+    if mlm is None or not normalized:
+        return original_text, []
+
+    tokenizer = mlm["tokenizer"]
+    mask_token = tokenizer.mask_token
+    mask_token_id = tokenizer.mask_token_id
+    if not mask_token or mask_token_id is None:
+        return original_text, []
+
+    word_pattern = re.compile(
+        r"[\u0621-\u064a\u066e-\u06d3\u06d5-\u06d6\u06ee-\u06ef"
+        r"\u06fa-\u06fc\u0750-\u077f\u08a0-\u08ff]+"
+    )
+    words = [
+        match for match in word_pattern.finditer(normalized)
+        if len(match.group(0)) >= 2
+    ]
+    if not words:
+        return normalized, []
+
+    try:
+        original_encoding = tokenizer(
+            normalized,
+            truncation=True,
+            max_length=512,
+            return_offsets_mapping=True,
+        )
+        original_ids = original_encoding["input_ids"]
+        original_attention = original_encoding["attention_mask"]
+        model_rows = []
+        attention_rows = []
+        prediction_rows = []
+        word_predictions = []
+
+        for match in words:
+            word_positions = [
+                index
+                for index, (start, end) in enumerate(
+                    original_encoding["offset_mapping"]
+                )
+                if start < match.end() and end > match.start()
+            ]
+            if not word_positions:
+                continue
+
+            masked_text = (
+                normalized[:match.start()]
+                + mask_token
+                + normalized[match.end():]
+            )
+            candidate_encoding = tokenizer(
+                masked_text, truncation=True, max_length=512
+            )
+            candidate_positions = [
+                index
+                for index, token_id in enumerate(candidate_encoding["input_ids"])
+                if token_id == mask_token_id
+            ]
+            if not candidate_positions:
+                continue
+
+            candidate_row = len(model_rows)
+            model_rows.append(candidate_encoding["input_ids"])
+            attention_rows.append(candidate_encoding["attention_mask"])
+            prediction_rows.append(candidate_positions[0])
+
+            original_score_rows = []
+            original_word_ids = []
+            for position in word_positions:
+                masked_ids = list(original_ids)
+                original_word_ids.append(masked_ids[position])
+                masked_ids[position] = mask_token_id
+                original_score_rows.append(len(model_rows))
+                model_rows.append(masked_ids)
+                attention_rows.append(list(original_attention))
+                prediction_rows.append(position)
+            word_predictions.append(
+                (match, candidate_row, original_score_rows, original_word_ids)
+            )
+
+        if not word_predictions:
+            return original_text, []
+
+        encoded = tokenizer.pad(
+            {"input_ids": model_rows, "attention_mask": attention_rows},
+            padding=True,
+            return_tensors="pt",
+        )
+        model_inputs = {
+            key: value.to(mlm["device"])
+            for key, value in encoded.items()
+        }
+        with mlm["torch"].inference_mode():
+            hidden = mlm["model"].base_model(**model_inputs).last_hidden_state
+            mask_hidden = hidden[
+                mlm["torch"].arange(len(prediction_rows), device=hidden.device),
+                mlm["torch"].tensor(prediction_rows, device=hidden.device),
+            ]
+            logits = mlm["model"].lm_head(mask_hidden)
+            probabilities = mlm["torch"].softmax(logits.float(), dim=-1)
+            top_probs, top_ids = mlm["torch"].topk(probabilities, k=8, dim=-1)
+
+        replacements = []
+        trace = []
+        for match, candidate_row, original_score_rows, original_word_ids in word_predictions:
+            original_word = match.group(0)
+            original_token_probs = [
+                probabilities[row_index, token_id]
+                for row_index, token_id in zip(
+                    original_score_rows, original_word_ids
+                )
+            ]
+            p_orig = float(
+                mlm["torch"].exp(
+                    mlm["torch"].log(
+                        mlm["torch"].stack(original_token_probs).clamp_min(1e-12)
+                    ).sum()
+                ).item()
+            )
+            if p_orig >= 0.03:
+                continue
+
+            best = None
+            for candidate_probability, candidate_id in zip(
+                top_probs[candidate_row].tolist(), top_ids[candidate_row].tolist()
+            ):
+                candidate = normalize_urdu(
+                    tokenizer.decode([candidate_id], skip_special_tokens=True)
+                ).strip()
+                if not word_pattern.fullmatch(candidate):
+                    continue
+                similarity = SequenceMatcher(
+                    None, original_word, candidate
+                ).ratio()
+                if (
+                    candidate_probability >= 0.15
+                    and (
+                        similarity >= 0.55
+                        or candidate[0] == original_word[0]
+                    )
+                    and (best is None or candidate_probability > best[1])
+                ):
+                    best = (candidate, float(candidate_probability))
+
+            if best is not None:
+                candidate, p_cand = best
+                replacements.append((match.start(), match.end(), candidate))
+                trace.append({
+                    "original": original_word,
+                    "reconstructed": candidate,
+                    "p_orig": round(p_orig, 4),
+                    "p_cand": round(p_cand, 4),
+                })
+
+        result = normalized
+        for start, end, candidate in reversed(replacements):
+            result = result[:start] + candidate + result[end:]
+        return result, trace
+    except Exception:
+        return original_text, []
+
+
 def postprocess_urdu_text(text: str, allow_llm: bool = True) -> Tuple[str, dict]:
     """Rule-based Urdu cleanup (always) + optional LLM grammar correction (opt-in, MINDCARE_URDU_GRAMMAR_LLM=1).
 
@@ -102,6 +333,7 @@ def postprocess_urdu_text(text: str, allow_llm: bool = True) -> Tuple[str, dict]
     info = {"rules_applied": ["normalize", "punctuation", "repetition", "spelling"], "llm_applied": False}
     t = normalize_urdu(text)
     t = _collapse_repetition(_fix_spelling(_fix_punctuation(t)))
+    t, info["mlm_reconstructions"] = reconstruct_urdu_asr_context(t)
     if t and not re.search(r"[۔؟!]$", t):
         t += "۔"
     if allow_llm and LLM_GRAMMAR and t:
