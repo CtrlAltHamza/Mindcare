@@ -28,7 +28,7 @@ def test_label_remap_follows_checkpoint_order():
     # FER2013-CSV order: a checkpoint trained this way would turn 'happy' faces into 'sad' without a remap
     fer_csv = {0: "angry", 1: "disgust", 2: "fear", 3: "happy", 4: "sad", 5: "surprise", 6: "neutral"}
     remap = build_label_remap(fer_csv)
-    assert [EMOTION_LABELS[c] for c in remap] == ["angry", "disgust", "fear", "happy", "sad", "surprise", "neutral"]
+    assert [EMOTION_LABELS[c] for c in remap] == ["anger", "disgust", "fear", "happy", "sad", "surprise", "neutral"]
     assert remap[4] == EMOTION_LABELS.index("sad") and remap[6] == EMOTION_LABELS.index("neutral")
 
 
@@ -116,7 +116,7 @@ def test_image_low_emotion_confidence_keeps_landmark_indicators(monkeypatch):
 
 
 def test_image_geometric_au_proxies_normalize_smile_and_open_mouth():
-    from modules.image_emotion.au_detector import _compute_geometric_aus
+    from modules.image_emotion.au_detector import _compute_geometric_proxies
 
     points = {
         33: (20, 40), 263: (120, 40),
@@ -128,12 +128,12 @@ def test_image_geometric_au_proxies_normalize_smile_and_open_mouth():
         13: (70, 78), 14: (70, 88),
     }
 
-    aus = _compute_geometric_aus(points)
-    assert all(0.0 <= aus[name] <= 1.0 for name in (
+    proxies = _compute_geometric_proxies(points)
+    assert all(0.0 <= proxies[name] <= 1.0 for name in (
         "AU01", "AU02", "AU04", "AU06", "AU12", "AU15", "AU25",
     ))
-    assert aus["AU12"] > 0.5 and aus["AU06"] == aus["AU12"]
-    assert aus["AU25"] > 0.0
+    assert proxies["AU12"] > 0.5 and proxies["AU06"] == proxies["AU12"]
+    assert proxies["AU25"] > 0.0
 
 
 def test_image_empty_pyfeat_aus_fall_back_to_geometry(monkeypatch):
@@ -153,24 +153,6 @@ def test_image_empty_pyfeat_aus_fall_back_to_geometry(monkeypatch):
 
     monkeypatch.setattr(AU, "_detector", FakeDetector())
     monkeypatch.setattr(AU, "ensure_loaded", lambda: True)
-    expected = {
-        "available": True,
-        "source": "mediapipe_face_mesh",
-        "aus": {"AU12": 0.75},
-        "active_aus": [],
-        "summary": {"n_active": 0, "mean_intensity": 0.1},
-        "bbox": None,
-    }
-    monkeypatch.setattr(AU, "get_geometric_au_proxies", lambda crop, assume_face: expected.copy())
-
-    result = AU.detect_au(np.zeros((64, 64, 3), dtype=np.uint8))
-    assert result["source"] == "mediapipe_face_mesh"
-    assert result["aus"]["AU12"] == 0.75
-
-
-def test_image_offline_pyfeat_uses_opencv_when_mesh_finds_no_face(monkeypatch):
-    import modules.image_emotion.au_detector as AU
-
     points = {
         33: (20, 40), 263: (120, 40),
         107: (58, 12), 336: (82, 12),
@@ -180,19 +162,31 @@ def test_image_offline_pyfeat_uses_opencv_when_mesh_finds_no_face(monkeypatch):
         61: (45, 70), 291: (95, 70),
         13: (70, 78), 14: (70, 88),
     }
+    monkeypatch.setattr(
+        AU,
+        "_mesh_points",
+        lambda image: (points, [0, 0, image.shape[1], image.shape[0]]),
+    )
+
+    result = AU.detect_au(np.zeros((64, 64, 3), dtype=np.uint8))
+    assert result["source"] == "mediapipe_face_mesh"
+    assert result["calibrated"] is False
+    assert result["geometric_proxies"]["AU12"] > 0.5
+    assert result["aus"]["AU12"] is None
+
+
+def test_image_offline_without_landmarks_does_not_fabricate_aus(monkeypatch):
+    import modules.image_emotion.au_detector as AU
+
     monkeypatch.setattr(AU, "ensure_loaded", lambda: False)
     monkeypatch.setattr(AU, "_mesh_points", lambda image: None)
-    monkeypatch.setattr(
-        AU, "_opencv_geometry",
-        lambda image, assume_face: (points, [0, 0, image.shape[1], image.shape[0]]),
-    )
 
     result = AU.detect_au(
         np.zeros((64, 64, 3), dtype=np.uint8), face_hint=(10, 20, 64, 64)
     )
-    assert result["source"] == "opencv_face_geometry"
-    assert result["bbox"] == [10, 20, 64, 64]
-    assert result["available"] and result["aus"]["AU12"] > 0.5
+    assert result["source"] == "none"
+    assert result["available"] is False
+    assert all(value is None for value in result["aus"].values())
 
 
 def test_image_visual_indicators_consume_geometric_aus_and_downward_pitch():
@@ -203,37 +197,33 @@ def test_image_visual_indicators_consume_geometric_aus_and_downward_pitch():
         {
             "available": True,
             "source": "mediapipe_face_mesh",
-            "aus": {"AU04": 0.8, "AU06": 0.7, "AU12": 0.7, "AU15": 0.2},
-            "summary": {"mean_intensity": 0.4},
+            "calibrated": False,
+            "geometric_proxies": {"AU04": 0.8, "AU06": 0.7, "AU12": 0.7, "AU15": 0.2},
         },
         {"head_pitch_deg": 30.0},
     )
-    assert indicators["au_grounded"] and indicators["pose_grounded"]
+    assert not indicators["au_grounded"] and indicators["pose_grounded"]
     assert indicators["psychomotor_slumping"] > 0.0
     assert indicators["upper_face_tension"] > 0.0
-    assert indicators["masked_affect"] > 0.0
+    assert indicators["masked_affect"] is None
 
 
-def test_image_open_mouth_smile_reallocates_top_surprise_probability(monkeypatch):
+def test_image_classifier_does_not_relabel_without_calibrated_aus(monkeypatch):
     import modules.image_emotion.model as M
-    import modules.image_emotion.au_detector as AU
 
     monkeypatch.setattr(M, "get_model_and_processor", lambda: None)
     monkeypatch.setattr(M, "preprocess_crop", lambda crop: None)
     monkeypatch.setattr(M, "USE_TTA_FLIP", False)
     monkeypatch.setattr(
         M, "_forward",
-        lambda pils: (None, None, np.array([[0.05, 0.05, 0.05, 0.30, 0.05, 0.10, 0.40]])),
+        lambda pils: (None, None, np.array([[0.05, 0.05, 0.05, 0.30, 0.05, 0.10, 0.40]]), None),
     )
     monkeypatch.setattr(M, "_to_canonical", lambda probs: probs.copy())
-    monkeypatch.setattr(AU, "get_geometric_au_proxies", lambda crop, assume_face: {
-        "aus": {"AU01": 0.35, "AU02": 0.35, "AU12": 0.8, "AU25": 0.8},
-    })
 
     result = M.classify_faces_batch([np.zeros((64, 64, 3), dtype=np.uint8)])[0]
-    assert result["emotion"] == "happy"
-    assert result["probabilities"]["happy"] == 0.54
-    assert result["probabilities"]["surprise"] == 0.16
+    assert result["emotion"] == "surprise"
+    assert result["probabilities"]["happy"] == 0.30
+    assert result["probabilities"]["surprise"] == 0.40
 
 
 def test_image_surprise_transfer_includes_top_two_but_excludes_shock_brows():
@@ -287,7 +277,7 @@ def test_silent_clip_is_reported_skipped_never_fake_neutral():
     assert res["status"] == "skipped" and res["emotion"] is None, res
     assert set(res["clinical_indicators"]) == {
         "vocal_monotony", "psychomotor_speech_retardation", "vocal_strain_arousal",
-        "articulatory_rigidity", "evidence",
+        "articulatory_rigidity", "psychomotor_retardation", "evidence",
     }
 
 
@@ -388,7 +378,14 @@ def test_openai_whisper_fallback_disables_grad_and_clears_cuda(monkeypatch):
 
 def test_urdu_checkpoint_loads_or_reports_unavailable():
     from modules.audio_emotion import model as AM
-    from modules.audio_emotion.config import URDU_SER_LOCAL_DIR
+    from modules.audio_emotion.config import DISABLE_MINDCARE_SER, URDU_SER_LOCAL_DIR, URDU_SER_MINDCARE_DIR
+
+    if not DISABLE_MINDCARE_SER and AM.mindcare_ser_present():
+        assert AM.get_model("ur")
+        status = AM.model_status("ur")["urdu"]
+        assert status["source"] == f"urdu_ser_mindcare:{URDU_SER_MINDCARE_DIR}"
+        assert status["labels"] == ["sad", "anxious", "angry", "happy", "neutral", "surprise"]
+        return
 
     checkpoint_path = os.path.join(URDU_SER_LOCAL_DIR, "checkpoint_best.pt")
     if os.path.isfile(checkpoint_path):
@@ -468,6 +465,7 @@ def test_urdu_probe_is_checked_before_existing_models(monkeypatch):
 
     probe_result = {"status": "ok", "backend_used": "wav2vec2_urdu_probe"}
     calls = []
+    monkeypatch.setattr(AP, "mindcare_ser_ready", lambda: False)
     monkeypatch.setattr(AP, "_classify_with_urdu_probe",
                         lambda tone_waveform: calls.append("probe") or probe_result)
     monkeypatch.setattr(AP, "classify_waveform",

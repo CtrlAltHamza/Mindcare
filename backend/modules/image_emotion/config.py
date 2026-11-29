@@ -9,6 +9,7 @@ v5 ADDITIONS (P0 + P1)
 * Domain-generalization config (feature noise) wired through train_ensemble.py.
 """
 import os
+from pathlib import Path
 from typing import Dict, List, Optional
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -65,6 +66,12 @@ def build_label_remap(id2label: Dict, override_order: Optional[str] = None) -> L
     used = [r for r in remap if r >= 0]
     if len(set(used)) != len(used):
         raise LabelMismatchError(f"Two checkpoint outputs map to the same emotion: {names}")
+    missing = [label for label in EMOTION_LABELS if EMOTION_TO_IDX[label] not in used]
+    if missing:
+        raise LabelMismatchError(
+            "Checkpoint is missing canonical emotion classes: "
+            f"{', '.join(missing)}. A complete 7-class face checkpoint is required."
+        )
     return remap
 
 
@@ -81,31 +88,25 @@ def build_class_to_idx(id2label: Dict, override_order: Optional[str] = None) -> 
 # ══════════════════════════════════════════════════════════════════════════════
 # Train-time preprocessing contract (unchanged from v4)
 # ══════════════════════════════════════════════════════════════════════════════
-FACE_CROP_PADDING = float(os.environ.get("MINDCARE_FACE_CROP_PAD", "0.15"))
+
+FACE_CROP_PADDING = float(os.environ.get("MINDCARE_FACE_CROP_PAD", "0.22"))
 MODEL_INPUT_SIZE = int(os.environ.get("MINDCARE_FACE_INPUT_SIZE", "224"))
 
 # ── Frame enhancement ────────────────────────────────────────────────────────────
-ENHANCE_ENABLED = os.environ.get("MINDCARE_ENHANCE", "1") == "1"
-ENHANCE_DENOISE = os.environ.get("MINDCARE_ENHANCE_DENOISE", "1") == "1"
-ENHANCE_CLAHE = os.environ.get("MINDCARE_ENHANCE_CLAHE", "1") == "1"
-ENHANCE_SHARPEN = os.environ.get("MINDCARE_ENHANCE_SHARPEN", "1") == "1"
+ENHANCE_ENABLED = os.environ.get("MINDCARE_ENHANCE", "0") == "1"
+ENHANCE_DENOISE = os.environ.get("MINDCARE_ENHANCE_DENOISE", "0") == "1"
+ENHANCE_CLAHE = os.environ.get("MINDCARE_ENHANCE_CLAHE", "0") == "1"
+ENHANCE_SHARPEN = os.environ.get("MINDCARE_ENHANCE_SHARPEN", "0") == "1"
 ENHANCE_TARGET_BRIGHTNESS = float(os.environ.get("MINDCARE_ENHANCE_TARGET_BRIGHTNESS", "110.0"))
-
-# Ensure CLAHE is enabled when ENHANCE_ENABLED is True
-if ENHANCE_ENABLED and not ENHANCE_CLAHE:
-    import warnings
-    warnings.warn(
-        "ENHANCE_CLAHE is recommended when ENHANCE_ENABLED=True for illumination normalization",
-        UserWarning,
-    )
 
 # ── Face detection ────────────────────────────────────────────────────────────────
 FACE_DETECTOR_CONFIDENCE_THRESHOLD = float(os.environ.get("MINDCARE_FACE_DET_CONF", "0.5"))
 # P0 CHANGE: default is now 1 (full-range) — better on ordinary photos. Override with 0 for closeups only.
 FACE_DETECTOR_MODEL_SELECTION = int(os.environ.get("MINDCARE_FACE_DET_MODEL", "1"))
 MAX_PERSONS_PER_FRAME = int(os.environ.get("MINDCARE_MAX_PERSONS", "8"))
-# P0 CHANGE: lower default from 40 to 30 — small faces in ordinary photos are ~30px.
-MIN_FACE_SIZE_PX = int(os.environ.get("MINDCARE_MIN_FACE_PX", "30"))
+# Low-resolution crops are skipped rather than enlarged into noisy predictions.
+MIN_FACE_SIZE_PX = int(os.environ.get("MINDCARE_MIN_FACE_PX", "64"))
+LOW_RESOLUTION_FACE_SIZE_PX = int(os.environ.get("MINDCARE_LOW_RES_FACE_PX", "96"))
 
 # P0 NEW: primary detector is BlazeFace full-range; Haar is a fallback for offline/legacy.
 # If MINDCARE_FACE_DETECTOR_PREFER=haar, Haar is tried first (useful for debugging).
@@ -113,12 +114,24 @@ FACE_DETECTOR_PREFER = os.environ.get("MINDCARE_FACE_DETECTOR_PREFER", "mediapip
 
 # ── Emotion classifier (unchanged) ───────────────────────────────────────────
 IMAGE_EMOTION_MODEL_ID = os.environ.get("MINDCARE_IMAGE_EMOTION_MODEL", "trpakov/vit-face-expression")
-FACE_MODEL_CANDIDATE_DIRS = [d for d in (os.environ.get("MINDCARE_FACE_MODEL_PATH"),
-                                         "./models/face_ensemble", "./models/face") if d]
+_BACKEND_DIR = Path(__file__).resolve().parents[2]
+_REPOSITORY_DIR = _BACKEND_DIR.parent
+_face_model_candidates = [os.environ.get("MINDCARE_FACE_MODEL_PATH")]
+_face_model_candidates.extend(
+    str(root / "models" / "face")
+    for root in (_BACKEND_DIR, _REPOSITORY_DIR)
+)
+_face_model_candidates.extend(
+    str(root / "models" / "face_finetuned")
+    for root in (_BACKEND_DIR, _REPOSITORY_DIR)
+)
+FACE_MODEL_CANDIDATE_DIRS = [path for path in _face_model_candidates if path]
 FACE_LABEL_ORDER_OVERRIDE = os.environ.get("MINDCARE_FACE_LABEL_ORDER")
 USE_TTA_FLIP = os.environ.get("MINDCARE_USE_TTA", "1") == "1"
 EMOTION_TEMPERATURE = float(os.environ.get("MINDCARE_EMOTION_TEMP", "1.0"))
 MIN_PREDICTION_CONFIDENCE = float(os.environ.get("MINDCARE_CONF_FLOOR", "0.22"))
+AMBIGUITY_MARGIN_THRESHOLD = float(os.environ.get("MINDCARE_AMBIGUITY_MARGIN", "0.10"))
+LOW_CONFIDENCE_THRESHOLD = float(os.environ.get("MINDCARE_LOW_CONFIDENCE", "0.45"))
 
 # ── Pose / kinematics (unchanged) ───────────────────────────────────────────
 POSE_MODEL_COMPLEXITY = int(os.environ.get("MINDCARE_POSE_COMPLEXITY", "1"))
@@ -167,6 +180,10 @@ AU_MIN_FACE_CONF = float(os.environ.get("MINDCARE_AU_MIN_FACE_CONF", "0.5"))
 AU_DEVICE = os.environ.get("MINDCARE_AU_DEVICE", "cpu")
 # Only report AUs with activation above this threshold in the "active" list.
 AU_ACTIVE_THRESHOLD = float(os.environ.get("MINDCARE_AU_ACTIVE_THRESHOLD", "0.5"))
+AU_ACTIVE_MIN_INTENSITY = float(os.environ.get("MINDCARE_AU_ACTIVE_MIN_INTENSITY", "0.15"))
+HAND_FACE_OCCLUSION_DISTANCE_THRESHOLD = float(
+    os.environ.get("MINDCARE_HAND_FACE_OCCLUSION_DISTANCE", "0.65")
+)
 
 
 # ══════════════════════════════════════════════════════════════════════════════

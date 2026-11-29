@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -52,6 +53,7 @@ def initialize_db():
 
             CREATE TABLE IF NOT EXISTS saved_reports (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                report_id TEXT UNIQUE,
                 user_id INTEGER NOT NULL REFERENCES portal_users(id),
                 triage_level TEXT,
                 summary_text TEXT,
@@ -98,6 +100,7 @@ def initialize_db():
 
             CREATE TABLE IF NOT EXISTS clinical_reports (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                report_id TEXT UNIQUE,
                 student_id INTEGER NOT NULL REFERENCES users(id),
                 risk_level INTEGER NOT NULL CHECK(risk_level BETWEEN 1 AND 8),
                 stepped_care TEXT,
@@ -165,6 +168,30 @@ def initialize_db():
                 ON notifications(recipient_id, is_read, id);
             """
         )
+
+        for table_name in ("saved_reports", "clinical_reports"):
+            columns = {
+                row["name"]
+                for row in connection.execute(
+                    f"PRAGMA table_info({table_name})"
+                ).fetchall()
+            }
+            if "report_id" not in columns:
+                connection.execute(
+                    f"ALTER TABLE {table_name} ADD COLUMN report_id TEXT"
+                )
+            rows = connection.execute(
+                f"SELECT id FROM {table_name} WHERE report_id IS NULL"
+            ).fetchall()
+            for row in rows:
+                connection.execute(
+                    f"UPDATE {table_name} SET report_id = ? WHERE id = ?",
+                    (str(uuid.uuid4()), row["id"]),
+                )
+            connection.execute(
+                f"CREATE UNIQUE INDEX IF NOT EXISTS "
+                f"idx_{table_name}_report_id ON {table_name}(report_id)"
+            )
 
         user_count = connection.execute(
             "SELECT COUNT(*) FROM portal_users"

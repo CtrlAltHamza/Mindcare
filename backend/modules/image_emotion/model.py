@@ -15,6 +15,7 @@ ROOT CAUSES FIXED HERE
 4. CALIBRATION.  Temperature is applied BEFORE softmax; TTA averages PROBABILITIES of the original and mirrored
    crop. Use debug_classify() to see logits vs probabilities when confidences look "all 0.5" or "all 0.99".
 """
+import json
 import logging
 import math
 import os
@@ -32,7 +33,6 @@ from .config import (
     FACE_MODEL_CANDIDATE_DIRS,
     HF_CACHE_DIR,
     IMAGE_EMOTION_MODEL_ID,      # re-exported: train_ensemble.py imports it from here
-    MODEL_INPUT_SIZE,
     USE_TTA_FLIP,
     LabelMismatchError,
     build_label_remap,
@@ -61,8 +61,23 @@ def _has_weights(path: str) -> bool:
 
 def _resolve_source() -> Tuple[str, bool]:
     for d in FACE_MODEL_CANDIDATE_DIRS:
-        p = os.path.abspath(d)
-        if _has_weights(p):
+        paths = [d] if os.path.isabs(d) else [
+            os.path.abspath(d),
+            os.path.abspath(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), d)),
+        ]
+        for p in dict.fromkeys(paths):
+            if not _has_weights(p):
+                continue
+            try:
+                with open(os.path.join(p, "config.json"), encoding="utf-8") as checkpoint_config:
+                    id2label = json.load(checkpoint_config).get("id2label", {})
+                build_label_remap(id2label, FACE_LABEL_ORDER_OVERRIDE)
+            except LabelMismatchError as exc:
+                logger.warning("Skipping incomplete face checkpoint at %s: %s", p, exc)
+                continue
+            except (OSError, ValueError, TypeError) as exc:
+                logger.warning("Skipping unreadable face checkpoint at %s: %s", p, exc)
+                continue
             return p, True
     return IMAGE_EMOTION_MODEL_ID, False
 
@@ -81,8 +96,26 @@ def get_model_and_processor():
             target, offline = _resolve_source()
             logger.info("Emotion model source: %s (%s)", target, "local" if offline else "hub/cache")
             proc = AutoImageProcessor.from_pretrained(target, cache_dir=HF_CACHE_DIR, local_files_only=offline)
-            mdl = AutoModelForImageClassification.from_pretrained(
-                target, cache_dir=HF_CACHE_DIR, local_files_only=offline).to(_device)
+            proc.size = {"height": 224, "width": 224}
+            proc.resample = Image.BILINEAR
+            proc.do_resize = True
+            proc.do_rescale = True
+            proc.rescale_factor = 1.0 / 255.0
+            proc.do_normalize = True
+            proc.image_mean = [0.5, 0.5, 0.5]
+            proc.image_std = [0.5, 0.5, 0.5]
+            try:
+                mdl = AutoModelForImageClassification.from_pretrained(
+                    target,
+                    cache_dir=HF_CACHE_DIR,
+                    local_files_only=offline,
+                    attn_implementation="eager",
+                )
+            except TypeError:
+                logger.debug("Model loader does not accept attn_implementation; retrying with defaults.")
+                mdl = AutoModelForImageClassification.from_pretrained(
+                    target, cache_dir=HF_CACHE_DIR, local_files_only=offline)
+            mdl = mdl.to(_device)
             mdl.eval()
             _remap = build_label_remap(mdl.config.id2label, FACE_LABEL_ORDER_OVERRIDE)   # raises if labels unusable
             _processor, _model, _model_source = proc, mdl, target
@@ -96,8 +129,8 @@ def get_model_and_processor():
             _load_error = str(exc)
             logger.exception("Failed to load emotion model")
             raise RuntimeError(
-                f"Emotion model failed to load ({exc}). Place model files under ./models/face_ensemble or "
-                f"./models/face, or allow one online download of '{IMAGE_EMOTION_MODEL_ID}' into {HF_CACHE_DIR}.") from exc
+                f"Emotion model failed to load ({exc}). Place a complete 7-class checkpoint under "
+                f"models/face, or allow one online download of '{IMAGE_EMOTION_MODEL_ID}' into {HF_CACHE_DIR}.") from exc
     return _model, _processor, _device
 
 
@@ -114,20 +147,12 @@ def model_status() -> dict:
             "model_id": IMAGE_EMOTION_MODEL_ID}
 
 
-def _input_size() -> int:
-    size = getattr(_processor, "size", None)
-    if isinstance(size, dict):
-        return int(size.get("height") or size.get("shortest_edge") or MODEL_INPUT_SIZE)
-    return MODEL_INPUT_SIZE
-
-
 def preprocess_crop(crop_bgr: np.ndarray) -> Image.Image:
-    """BGR crop -> RGB PIL image resized exactly like train_ensemble.py's eval path (BILINEAR, square)."""
+    """Convert the original BGR crop to RGB and bilinearly resize it to ViT input size."""
     if crop_bgr.ndim == 2:                                      # grayscale safety
         crop_bgr = cv2.cvtColor(crop_bgr, cv2.COLOR_GRAY2BGR)
     rgb = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2RGB)             # OpenCV=BGR, PIL/ViT=RGB  (the classic swap bug)
-    s = _input_size()
-    return Image.fromarray(rgb).resize((s, s), Image.BILINEAR)
+    return Image.fromarray(rgb).resize((224, 224), Image.BILINEAR)
 
 
 def smooth_emotion_sequence(
@@ -276,16 +301,21 @@ def classify_faces_batch(face_crops_bgr: List[np.ndarray]) -> List[dict]:
     canon = _to_canonical(p)
     results = []
     for row in canon:
-        if EMOTION_LABELS.index("surprise") in np.argsort(-row)[:2]:
-            from .au_detector import get_geometric_au_proxies
-            geometry = get_geometric_au_proxies(face_crops_bgr[len(results)], assume_face=True)
-            _transfer_surprise_to_happy(row, (geometry.get("aus") or {}) if geometry else {})
         order = np.argsort(-row)
-        probs = {EMOTION_LABELS[i]: round(float(row[i]), 4) for i in range(len(EMOTION_LABELS))}
+        raw_rounded = {EMOTION_LABELS[i]: round(float(row[i]), 4) for i in range(len(EMOTION_LABELS))}
+        total_p = sum(raw_rounded.values())
+        if total_p > 0:
+            probs = {k: round(v / total_p, 4) for k, v in raw_rounded.items()}
+        else:
+            probs = raw_rounded
         top = EMOTION_LABELS[int(order[0])]
-        results.append({"emotion": top, "confidence": probs[top], "probabilities": probs,
-                        "attention_regions": attention_regions[len(results)] if attention_regions else None,
-                        "top3": [[EMOTION_LABELS[int(i)], round(float(row[i]), 4)] for i in order[:3]]})
+        results.append({
+            "emotion": top,
+            "confidence": probs[top],
+            "probabilities": probs,
+            "attention_regions": attention_regions[len(results)] if attention_regions else None,
+            "top3": [[EMOTION_LABELS[int(i)], probs[EMOTION_LABELS[int(i)]]] for i in order[:3]],
+        })
     return results
 
 

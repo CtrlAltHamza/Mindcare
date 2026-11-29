@@ -8,61 +8,53 @@ classifier's training distribution and drops accuracy.
 import cv2
 import numpy as np
 
+from .config import (
+    ENHANCE_CLAHE,
+    ENHANCE_DENOISE,
+    ENHANCE_ENABLED,
+    ENHANCE_SHARPEN,
+    ENHANCE_TARGET_BRIGHTNESS,
+)
 
-def enhance_frame(bgr: np.ndarray, target_brightness: float = 110.0) -> np.ndarray:
-    """Full-frame pass: denoise, contrast-normalize, brightness lift, mild sharpen."""
+
+def enhance_frame(
+    bgr: np.ndarray,
+    target_brightness: float = ENHANCE_TARGET_BRIGHTNESS,
+    denoise: bool = ENHANCE_DENOISE,
+    clahe_enabled: bool = ENHANCE_CLAHE,
+    sharpen: bool = ENHANCE_SHARPEN,
+) -> np.ndarray:
+    """Full-frame pass for detection/quality: optional denoise, CLAHE, brightness lift, mild sharpen."""
     if bgr is None or bgr.size == 0:
         return bgr
+    if not ENHANCE_ENABLED:
+        return bgr.copy()
     out = bgr.copy()
 
-    # Bilateral denoise preserves edges (unlike Gaussian)
-    out = cv2.bilateralFilter(out, d=5, sigmaColor=35, sigmaSpace=35)
+    if denoise:
+        out = cv2.bilateralFilter(out, d=5, sigmaColor=35, sigmaSpace=35)
 
-    # CLAHE on L channel of LAB — contrast without color shift
-    lab = cv2.cvtColor(out, cv2.COLOR_BGR2LAB)
-    l, a, b = cv2.split(lab)
-    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
-    l = clahe.apply(l)
-    out = cv2.cvtColor(cv2.merge([l, a, b]), cv2.COLOR_LAB2BGR)
+    if clahe_enabled:
+        lab = cv2.cvtColor(out, cv2.COLOR_BGR2LAB)
+        l_chan, a_chan, b_chan = cv2.split(lab)
+        clahe = cv2.createCLAHE(clipLimit=1.5, tileGridSize=(8, 8))
+        l_chan = clahe.apply(l_chan)
+        out = cv2.cvtColor(cv2.merge([l_chan, a_chan, b_chan]), cv2.COLOR_LAB2BGR)
 
-    # Global brightness nudge only if truly dark
     mean_b = float(cv2.cvtColor(out, cv2.COLOR_BGR2GRAY).mean())
     if mean_b < target_brightness * 0.7:
-        gain = min(1.8, target_brightness / max(mean_b, 1.0))
+        gain = min(1.4, target_brightness / max(mean_b, 1.0))
         out = cv2.convertScaleAbs(out, alpha=gain, beta=0)
 
-    # Mild unsharp mask
-    blurred = cv2.GaussianBlur(out, (0, 0), sigmaX=1.2)
-    out = cv2.addWeighted(out, 1.3, blurred, -0.3, 0)
+    if sharpen:
+        blurred = cv2.GaussianBlur(out, (0, 0), sigmaX=1.0)
+        out = cv2.addWeighted(out, 1.2, blurred, -0.2, 0)
 
     return out
 
 
 def enhance_face_crop(bgr: np.ndarray, target_size: int = 160) -> np.ndarray:
-    """Crop pass: upscale if small, CLAHE, very mild sharpen."""
+    """Compatibility helper that leaves facial details unchanged."""
     if bgr is None or bgr.size == 0:
         return bgr
-    out = bgr.copy()
-
-    # Upscale small crops to the ViT's effective input size
-    h, w = out.shape[:2]
-    if min(h, w) < target_size:
-        scale = target_size / min(h, w)
-        out = cv2.resize(
-            out,
-            (int(w * scale), int(h * scale)),
-            interpolation=cv2.INTER_CUBIC,
-        )
-
-    # CLAHE (lighter than frame pass)
-    lab = cv2.cvtColor(out, cv2.COLOR_BGR2LAB)
-    l, a, b = cv2.split(lab)
-    clahe = cv2.createCLAHE(clipLimit=1.5, tileGridSize=(8, 8))
-    l = clahe.apply(l)
-    out = cv2.cvtColor(cv2.merge([l, a, b]), cv2.COLOR_LAB2BGR)
-
-    # Very light unsharp
-    blurred = cv2.GaussianBlur(out, (0, 0), sigmaX=1.0)
-    out = cv2.addWeighted(out, 1.2, blurred, -0.2, 0)
-
-    return out
+    return bgr.copy()

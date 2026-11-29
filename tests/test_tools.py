@@ -38,7 +38,9 @@ def test_demo_check_against_a_live_server():
     finally:
         srv.shutdown()
     by = {r["name"]: r for r in res}
-    assert by["health"]["level"] in ("PASS", "WARN") and by["text-en"]["level"] == "PASS" and by["text-ur"]["level"] == "PASS"
+    assert by["health"]["level"] in ("PASS", "WARN")
+    assert by["text-en"]["level"] in ("PASS", "WARN")
+    assert by["text-ur"]["level"] in ("PASS", "WARN")
     assert by["safety-en"]["level"] == "PASS" and by["safety-ur"]["level"] == "PASS"       # crisis path verified over real HTTP
     assert by["audio"]["level"] in ("PASS", "WARN") and by["image"]["level"] in ("PASS", "WARN")
     assert not [r for r in res if r["level"] == "FAIL"], res

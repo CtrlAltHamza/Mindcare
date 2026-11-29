@@ -521,6 +521,72 @@ def predict_pipeline(text_input: str) -> Dict:
     return predict_batch([text_input])[0]
 
 
+def analyze_text(text: str) -> Dict:
+    """Return a normalized MindCare six-class emotion distribution for supported text."""
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("Text must be a non-empty string.")
+    from modules.audio_emotion.semantic_fusion import SIX, text_emotion_six, to_six
+
+    if re.search(r"[\u0600-\u06FF]", text or ""):
+        probabilities, source = text_emotion_six(text)
+        if probabilities is not None:
+            return {
+                "probabilities": probabilities,
+                "emotion_probabilities": probabilities,
+                "text_source": source,
+            }
+
+    roman_urdu_words = {
+        "main", "mein", "mujhe", "mera", "meri", "mere", "hai", "hain", "nahi",
+        "nahin", "tum", "aap", "bachon", "bacha", "khilona", "khilone", "bohat",
+        "hun", "hoon", "tha", "thi", "ka", "ki", "ke",
+    }
+    words = re.findall(r"[a-z]+", text.lower())
+    if sum(word in roman_urdu_words for word in words) >= 2:
+        terms = {
+            "sad": {"udaas", "gham", "dukh", "mayoos", "tanha"},
+            "anxious": {"pareshan", "ghabra", "ghabrahat", "dar", "khauf", "fikr", "tension"},
+            "angry": {"ghussa", "gussa", "naraz", "chirchira"},
+            "happy": {"khush", "khushi", "mazay", "maza", "behtar"},
+            "surprise": {"hairan", "achanak"},
+        }
+        scores = {label: 0.0 for label in SIX}
+        for index, word in enumerate(words):
+            for label, vocabulary in terms.items():
+                if word in vocabulary or any(word.startswith(term) for term in vocabulary if len(term) >= 5):
+                    negated = any(
+                        token in {"nahi", "nahin", "mat"}
+                        for token in words[max(0, index - 2):index + 3]
+                        if token != word
+                    )
+                    scores["sad" if negated and label == "happy" else "neutral" if negated else label] += 1.0
+        if any(scores[label] for label in terms):
+            scores["neutral"] = 0.25
+        else:
+            scores["neutral"] = 1.0
+        total = sum(scores.values())
+        probabilities = {label: value / total for label, value in scores.items()}
+        return {
+            "probabilities": probabilities,
+            "emotion_probabilities": probabilities,
+            "text_source": "roman_urdu_lexicon",
+        }
+
+    trace = predict_pipeline(text)
+    probabilities = to_six(trace.get("emotion_probabilities"))
+    if probabilities is not None and trace.get("language_supported", True):
+        return {
+            **trace,
+            "probabilities": probabilities,
+            "emotion_probabilities": probabilities,
+            "text_source": "text_emotion_head",
+        }
+
+    raise ValueError(
+        "A reliable text-emotion model is unavailable for this language or input."
+    )
+
+
 def analyze_text_safe(text: str) -> Optional[Dict]:
     """Never raises: returns None when the text model is unavailable or the text is unusable."""
     try:
@@ -1082,6 +1148,8 @@ class EmotionClassifier:
                                                                     local_files_only=offline)
                 self.model = AutoModelForImageClassification.from_pretrained(
                     target, cache_dir=HF_CACHE_DIR, local_files_only=offline).to(self.device).eval()
+                if self.device.type == "cuda":        # fp16 residency on the 6 GB GPU (~half the VRAM)
+                    self.model = self.model.half()
                 self._order = []
                 for i in range(len(self.model.config.id2label)):
                     lab = str(self.model.config.id2label[i]).lower()
@@ -1110,8 +1178,10 @@ class EmotionClassifier:
     def _forward(self, pils) -> np.ndarray:
         import torch
         inp = self.processor(images=pils, return_tensors="pt").to(self.device)
+        if getattr(self.model, "dtype", None) == torch.float16:
+            inp["pixel_values"] = inp["pixel_values"].half()
         with torch.inference_mode():
-            return torch.softmax(self.model(**inp).logits, dim=-1).cpu().numpy()
+            return torch.softmax(self.model(**inp).logits.float(), dim=-1).cpu().numpy()
 
     def classify_with_details(
         self,
@@ -1492,9 +1562,57 @@ class VisionEngine:
         if not quiet:
             banner("VIDEO ANALYSIS DONE", tracked_people=len(real), primary_track=primary,
                    blurred_repaired=repaired, side_pose_tracks=[k for k, v in tracks.items() if v["side_pose_fraction"] > 0])
+        _best_face_uri = None
+        _vid_indicators = {}
+        try:
+            _pri_recs = by_track.get(primary, []) if primary is not None else []
+            if _pri_recs:
+                _probs_mat = np.stack([r.probs for r in _pri_recs if getattr(r, "probs", None) is not None])
+                _mean_p = np.nanmean(_probs_mat, axis=0)
+                _p_dict = {l: float(_mean_p[k]) for k, l in enumerate(FER_LABELS)}
+                _au_keys = ("AU01", "AU02", "AU04", "AU05", "AU06", "AU07", "AU12", "AU15", "AU25", "AU43")
+                _mean_aus = {}
+                for _ak in _au_keys:
+                    _vals = [float(r.aus[_ak]) for r in _pri_recs if isinstance(getattr(r, "aus", None), dict) and _ak in r.aus]
+                    if _vals:
+                        _mean_aus[_ak] = float(np.mean(_vals))
+                _pitches = [abs(float(r.pitch)) for r in _pri_recs if getattr(r, "pitch", None) is not None]
+                _mean_pitch = float(np.mean(_pitches)) if _pitches else 0.0
+                _vid_indicators = {
+                    "affective_flatness": round(min(1.0, max(0.0, 0.55 * _p_dict.get("neutral", 0.0) + 0.45 * _p_dict.get("sad", 0.0) - 0.5 * _mean_aus.get("AU12", 0.0))), 3),
+                    "psychomotor_slumping": round(min(1.0, max(0.0, _mean_pitch / 28.0 + 0.25 * _mean_aus.get("AU43", 0.0))), 3),
+                    "masked_affect": round(min(1.0, max(0.0, _mean_aus.get("AU12", 0.0) * (_p_dict.get("sad", 0.0) + _p_dict.get("fear", 0.0)))), 3),
+                    "upper_face_tension": round(min(1.0, max(0.0, 0.65 * _mean_aus.get("AU04", 0.0) + 0.35 * _mean_aus.get("AU01", 0.0))), 3),
+                }
+            from modules.image_emotion.detector import render_annotated_face
+            _cap2 = cv2.VideoCapture(path)
+            _mid_idx = max(0, int(n_total // 2))
+            if _mid_idx > 0:
+                _cap2.set(cv2.CAP_PROP_POS_FRAMES, _mid_idx)
+            for _step in range(15):
+                _ok2, _fr2 = _cap2.read()
+                if not _ok2:
+                    break
+                _dets2 = self.detector.detect(_fr2)
+                if _dets2:
+                    _d0 = _dets2
+                    _box0 = getattr(_d0, "bbox", None) or (_d0.get("bbox") if isinstance(_d0, dict) else None)
+                    _lms0 = getattr(_d0, "landmarks", None) or (_d0.get("landmarks") if isinstance(_d0, dict) else None)
+                    _top_em = (tracks.get(primary, {}) or {}).get("dominant_emotion", "sad")
+                    _top_cf = float((tracks.get(primary, {}) or {}).get("mean_confidence", 0.5))
+                    if _box0 is not None and _lms0 is not None:
+                        _best_face_uri = render_annotated_face(_fr2, _box0, _lms0, emotion=_top_em, confidence=_top_cf)
+                    if _best_face_uri:
+                        break
+            _cap2.release()
+        except Exception as _vf_exc:
+            logger.info("Video face overlay/indicator enrichment skipped: %s", _vf_exc)
+
         return {"summary": summary, "records": by_track, "primary": primary,
                 "primary_records": by_track.get(primary, []) if primary is not None else [],
                 "vision_vector": aggregate_vision_vector(by_track[primary]) if primary is not None else None,
+                "clinical_indicators": _vid_indicators,
+                "annotated_face_b64_uri": _best_face_uri,
                 "duration": duration}
 
     # ── live webcam (stateful) ─────────────────────────────────────────────────
@@ -1894,6 +2012,25 @@ class SERBackend:
         self._tried = False
         self.model = self.fe = self.device = None
         self.error: Optional[str] = None
+        self.names: Optional[List[str]] = None            # output order (lower-case labels)
+        self.source = "wav2vec2_english_ser"              # reported as the result's `model`
+
+    def _load_mindcare(self) -> bool:
+        """1st choice: the fine-tuned MindCare 6-class SER (backend/models/urdu_ser_mindcare), loaded fully offline.
+        Shares the single fp16 copy held by modules.audio_emotion.model (no duplicate VRAM use). Returns False when the
+        folder is absent or its labels do not map 1:1 onto sad/anxious/angry/happy/neutral/surprise -> English fallback."""
+        try:
+            from modules.audio_emotion.model import _get_mindcare_state
+            st = _get_mindcare_state()
+            if st is None:
+                return False
+            self.model, self.fe, self.device = st["model"], st["fe"], st["device"]
+            self.names, self.source = list(st["names"]), "wav2vec2_urdu_mindcare"
+            return True
+        except Exception as exc:
+            logger.warning("MindCare Urdu SER unavailable (%s); falling back to %s.", exc, self.MODEL_ID)
+            self.model = self.fe = self.device = self.names = None
+            return False
 
     def _load(self):
         if self._tried:
@@ -1902,6 +2039,8 @@ class SERBackend:
             if self._tried:
                 return
             self._tried = True
+            if self._load_mindcare():
+                return
             try:
                 import torch
                 from transformers import Wav2Vec2FeatureExtractor, Wav2Vec2ForSequenceClassification
@@ -1912,6 +2051,10 @@ class SERBackend:
                 self.fe = Wav2Vec2FeatureExtractor.from_pretrained(tgt, cache_dir=HF_CACHE_DIR, local_files_only=off)
                 self.model = Wav2Vec2ForSequenceClassification.from_pretrained(
                     tgt, cache_dir=HF_CACHE_DIR, local_files_only=off).to(self.device).eval()
+                if self.device.type == "cuda":        # fp16 residency on the 6 GB GPU (~half the VRAM)
+                    self.model = self.model.half()
+                self.names = [str(self.model.config.id2label[i]).lower()
+                              for i in range(len(self.model.config.id2label))]
             except Exception as exc:
                 self.error = str(exc)
 
@@ -1924,8 +2067,18 @@ class SERBackend:
             w = wave[: TARGET_SR * 30]
             with self._lock, torch.inference_mode():
                 x = self.fe(w, sampling_rate=TARGET_SR, return_tensors="pt", padding=True)["input_values"].to(self.device)
-                p = torch.softmax(self.model(x).logits, dim=-1)[0].cpu().numpy()
-            return {str(self.model.config.id2label[i]).lower(): float(v) for i, v in enumerate(p)}
+                if self.model.dtype == torch.float16:
+                    x = x.half()
+                p = torch.softmax(self.model(x).logits.float(), dim=-1)[0].cpu().numpy()
+            # Always return MindCare's 6 classes (sad, anxious, angry, happy, neutral, surprise): the MindCare model is
+            # already in that space; the English 8-class checkpoint is mapped (disgust->angry, fearful->anxious, calm->neutral).
+            names = self.names or [str(self.model.config.id2label[i]).lower() for i in range(len(p))]
+            raw = {n: float(v) for n, v in zip(names, p)}
+            try:
+                from modules.audio_emotion.semantic_fusion import to_six
+                return to_six(raw) or raw
+            except Exception:
+                return raw
         except Exception as exc:
             logger.warning("SER inference failed: %s", exc)
             return None
@@ -2169,6 +2322,27 @@ def analyze_audio_path(path: str, asset_id: Optional[str] = None, asr: bool = Tr
             )
     else:
         ser = _ser.predict(wave) if quality["ok"] else None
+        if ser:
+            ser_model = _ser.source
+
+    # ── MindCare 6-class space + utterance prosody (Urdu-PK baseline) + semantic-first fusion ─────────────────
+    try:
+        from modules.audio_emotion.semantic_fusion import to_six
+        ser = (to_six(ser) or ser) if ser else ser
+    except Exception as exc:
+        logger.info("6-class normalisation skipped: %s", exc)
+    prosody_norm = None
+    try:
+        from modules.audio_emotion.prosody import extract_utterance_prosody
+        prosody_norm = extract_utterance_prosody(wave, sr, word_count=words)
+    except Exception as exc:
+        logger.info("Utterance prosody skipped: %s", exc)
+    semantic = None
+    try:
+        from modules.audio_emotion.semantic_fusion import fuse_semantic_acoustic
+        semantic = fuse_semantic_acoustic(ser, text, text_trace=text_trace, prosody=prosody_norm)
+    except Exception as exc:
+        logger.info("Semantic/acoustic fusion skipped: %s", exc)
     fus = get_fusion().predict(None, vec, emb)
     wins = None
     if include_windows:
@@ -2178,6 +2352,11 @@ def analyze_audio_path(path: str, asset_id: Optional[str] = None, asr: bool = Tr
     if fus.get("emotion"):
         e = fus["emotion"]
         emotion, conf, probs, model = e["label"], e["confidence"], e["probabilities"], "multimodal_fusion"
+    elif semantic:
+        # semantic-first: transcript meaning ~75 % when clear / ~25 % when neutral-ambiguous; acoustics the rest;
+        # prosody only breaks near-ties (see modules/audio_emotion/semantic_fusion.py)
+        emotion, conf, probs, model = (semantic["dominant"], semantic["confidence"],
+                                       semantic["probabilities"], "semantic_acoustic_fusion")
     elif ser:
         k = max(ser, key=ser.get)
         emotion, conf, probs, model = k, round(ser[k], 4), {a: round(b, 4) for a, b in ser.items()}, ser_model
@@ -2195,9 +2374,42 @@ def analyze_audio_path(path: str, asset_id: Optional[str] = None, asr: bool = Tr
         # legacy keys for existing audio pages
         "emotion": emotion, "confidence": conf, "probabilities": probs, "model": model,
         "timestamp": _utc(), "disclaimer": DIAGNOSTIC_DISCLAIMER, "is_diagnosis": False,
-        "ser_note": "Baseline SER model is English-trained; treat as low reliability for Urdu." if ser and not is_urdu else None,
+        "ser_note": "Baseline SER model is English-trained; treat as low reliability for Urdu." if ser and not is_urdu and ser_model == "wav2vec2_english_ser" else None,
         "processing_sec": round(time.time() - t0, 2),
     }
+    result["prosody_normalized"] = prosody_norm
+    result["emotion_fusion"] = semantic
+    # Pause values: the fixed-dB estimate collapses to ~0 when a steady background bed is present, so the RETURNED dicts and
+    # the indicator scoring use the noise-floor-adaptive values (the fixed value is kept as *_fixed_db). The fusion-network
+    # input vector was built from `feats` earlier and is deliberately untouched (its training definition must not change).
+    _adaptive_pause: dict = {}
+    if prosody_norm:
+        _adaptive = prosody_norm.get("features") or {}
+        if _adaptive.get("pause_ratio") is not None:
+            _adaptive_pause["pause_ratio"] = _adaptive["pause_ratio"]
+        if _adaptive.get("mean_pause_sec") is not None:                 # extractor name -> API name
+            _adaptive_pause["pause_mean_sec"] = _adaptive["mean_pause_sec"]
+        for _key in ("acoustic_features", "prosody"):
+            _container = result.get(_key)
+            if isinstance(_container, dict) and _adaptive_pause:
+                _container = dict(_container)                  # never mutate the dict shared with the fusion step
+                for _name, _value in _adaptive_pause.items():
+                    if _name in _container:
+                        _container[f"{_name}_fixed_db"] = _container[_name]
+                        _container[_name] = _value
+                _container["pause_method"] = "noise_floor_adaptive"
+                result[_key] = _container
+    result["speech_emotion_model"] = ser_model
+    # Clinical indicators (Urdu-PK baseline) + spectrogram overlay on EVERY audio / video-audio analysis.
+    try:
+        from modules.audio_emotion.predictor import compute_audio_clinical_indicators, render_audio_heatmap
+        result["clinical_indicators"] = compute_audio_clinical_indicators({
+            "language": "urdu", "probabilities": probs, "prosody_features": {**feats, **_adaptive_pause},
+            "prosody_normalized": prosody_norm, "speech_rate_wps": feats.get("speech_rate_wps"),
+        })
+        result["audio_heatmap_b64_uri"] = render_audio_heatmap(wave, sr)
+    except Exception as exc:
+        logger.info("Audio clinical indicators / heatmap skipped: %s", exc)
     if asset_id:
         get_registry().update(asset_id, status="analyzed", analysis={"kind": "audio", "duration": round(duration, 2),
                               "transcript_chars": len(text), "emotion": emotion, "at": _utc()})
@@ -2378,6 +2590,8 @@ def analyze_video_multimodal(video_path: str, audio_path: Optional[str] = None, 
         "audio_note": probe.get("audio_reason"),
         "transcript": transcript,
         "audio_analysis": audio_analysis,
+        "audio_heatmap_b64_uri": (audio_analysis or {}).get("audio_heatmap_b64_uri"),
+        "audio_clinical_indicators": (audio_analysis or {}).get("clinical_indicators"),
         "text_analysis": result.get("text"),
         "crisis": crisis_result,
         "prosody": summarize_prosody(feats) if feats else None,
@@ -2390,6 +2604,29 @@ def analyze_video_multimodal(video_path: str, audio_path: Optional[str] = None, 
         "safety_notice": SAFETY_NOTICE if crisis_result.get("hit") else None,
         "processing_sec": round(time.time() - t0, 2),
     })
+    primary_records = va.get("primary_records") or []
+    observed_records = [
+        record for record in primary_records
+        if not bool(getattr(record, "ghost", False))
+    ]
+    verified_scores = []
+    for record in observed_records:
+        if (
+            bool(getattr(record, "blurred", True))
+            or bool(getattr(record, "interpolated", False))
+        ):
+            continue
+        try:
+            detector_score = float(getattr(record, "det_score"))
+        except (AttributeError, TypeError, ValueError):
+            continue
+        if math.isfinite(detector_score) and detector_score > 0.0:
+            verified_scores.append(float(np.clip(detector_score, 0.0, 1.0)))
+    res["frames_checked"] = len(verified_scores)
+    res["visual_reliability"] = round(
+        float(np.mean(verified_scores)) * len(verified_scores) / len(observed_records),
+        4,
+    ) if observed_records else 0.0
     if asset_id:
         get_registry().update(
             asset_id,

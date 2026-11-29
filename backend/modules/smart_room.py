@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import uuid
 from dataclasses import dataclass
 from typing import Dict, List, Optional
@@ -208,7 +209,13 @@ class SmartRoomSession:
             workspace.cleanup()
 
     def _run_in_workspace(self, workspace: SessionWorkspace) -> Dict:
-        has_audio = extract_audio_track(self.video_path, workspace.audio_wav_path)
+        audio_extract_error = None
+        try:
+            has_audio = extract_audio_track(self.video_path, workspace.audio_wav_path)
+        except Exception as exc:
+            has_audio = False
+            audio_extract_error = str(exc)
+            logger.warning("Video audio extraction failed: %s", exc)
         audio_stream_found = has_audio if has_audio else _has_audio_stream(self.video_path)
         audio_waveform, audio_sr = None, None
         audio_load_error = None
@@ -299,7 +306,7 @@ class SmartRoomSession:
                 prev_hashes = current_hashes
 
             duration = max(duration_hint, last_timestamp + (1.0 / native_fps if frames_decoded else 0.0))
-            rppg_started = _dt.datetime.now().timestamp()
+            rppg_started = time.perf_counter()
             if duration < 6.0:
                 rppg_result = {"available": False, "reason": "video_too_short (<6s)"}
             elif faces_detected_frames == 0:
@@ -326,7 +333,7 @@ class SmartRoomSession:
                 "blur_score": blur_total / frames_decoded if frames_decoded else 0.0,
                 "brightness_mean": brightness_total / frames_decoded if frames_decoded else 0.0,
                 "rppg": rppg_result,
-                "rppg_ms": round((_dt.datetime.now().timestamp() - rppg_started) * 1000),
+                "rppg_ms": round((time.perf_counter() - rppg_started) * 1000),
                 "observations": observations,
             }
 
@@ -400,6 +407,8 @@ class SmartRoomSession:
         observations = decoded["observations"]
         summary = self._summarize(observations)
         diagnostics: List[str] = []
+        if audio_extract_error:
+            diagnostics.append(f"Audio could not be extracted: {audio_extract_error}")
         if audio_load_error:
             diagnostics.append(f"Audio stream found but could not be decoded: {audio_load_error}")
         if duration_sec < 0.8:
@@ -412,7 +421,7 @@ class SmartRoomSession:
             diagnostics.append("Low lighting or motion blur detected")
         if audio_stream_found is False:
             diagnostics.append("No audio stream found in video")
-        elif not has_audio:
+        elif not has_audio and not audio_extract_error:
             diagnostics.append("Audio stream could not be extracted or verified")
         elif audio_waveform is not None and audio_waveform.size:
             rms = float(np.sqrt(np.mean(audio_waveform.astype(np.float64) ** 2)))

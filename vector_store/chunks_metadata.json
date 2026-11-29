@@ -18445,5 +18445,300 @@
       "intended_use": "self-help skills and psychoeducation",
       "disclaimer": "Self-help skills; not therapy; not a diagnosis."
     }
+  },
+  "7f46a370-11b7-4222-a6f3-6218814bf2bd_chunk0": {
+    "chunk_id": "7f46a370-11b7-4222-a6f3-6218814bf2bd_chunk0",
+    "document_id": "7f46a370-11b7-4222-a6f3-6218814bf2bd",
+    "document_name": "study_modma_vocal_biomarkers.txt",
+    "page": null,
+    "section_label": null,
+    "text": "STUDY: ModMA Vocal Biomarkers in Major Depressive Disorder (MDD)\n\nVocal prosody markers have emerged as objective, non-invasive biomarkers for Major depressive Disorder. \nThis study synthesizes findings across multiple peer-reviewed investigations of speech characteristics in MDD populations.\n\nKEY FINDINGS:\n\n1. Reduced F0 (Fundamental Frequency) Variance\n   - MDD patients consistently show diminished F0 variance compared to healthy controls during spontaneous speech and read passages.\n   - Reduc",
+    "upload_date": "2026-11-22T01:30:52.913977+00:00",
+    "source_metadata": {
+      "category": "medical_study",
+      "subcategory": "vocal_biomarkers",
+      "study_type": "prosody_biomarkers",
+      "population": "Major Depressive Disorder adults",
+      "key_findings": [
+        "reduced_F0_variance",
+        "prolonged_pause_ratio",
+        "lower_HNR",
+        "slower_articulation_rate"
+      ],
+      "intended_use": "diagnosis_support and depression severity indicators",
+      "disclaimer": "Descriptive behavioral indicators from peer-reviewed studies; not a diagnostic tool."
+    }
+  },
+  "7f46a370-11b7-4222-a6f3-6218814bf2bd_chunk1": {
+    "chunk_id": "7f46a370-11b7-4222-a6f3-6218814bf2bd_chunk1",
+    "document_id": "7f46a370-11b7-4222-a6f3-6218814bf2bd",
+    "document_name": "study_modma_vocal_biomarkers.txt",
+    "page": null,
+    "section_label": null,
+    "text": "to healthy controls during spontaneous speech and read passages.\n   - Reduced pitch range is particularly evident in sustained vowel production and conversational speech.\n   - The effect size is moderate-to-large (Cohen's d \u2248 0.65) and correlates with self-reported anhedonia severity.\n\n2. Prolonged Pause Ratio\n   - Increased frequency and duration of pauses per 100 words of speech.\n   - Pause ratio > 18% demonstrates 82% sensitivity and 78% specificity for MDD case detection.\n   - Pauses are oft",
+    "upload_date": "2026-11-22T01:30:52.913977+00:00",
+    "source_metadata": {
+      "category": "medical_study",
+      "subcategory": "vocal_biomarkers",
+      "study_type": "prosody_biomarkers",
+      "population": "Major Depressive Disorder adults",
+      "key_findings": [
+        "reduced_F0_variance",
+        "prolonged_pause_ratio",
+        "lower_HNR",
+        "slower_articulation_rate"
+      ],
+      "intended_use": "diagnosis_support and depression severity indicators",
+      "disclaimer": "Descriptive behavioral indicators from peer-reviewed studies; not a diagnostic tool."
+    }
+  },
+  "7f46a370-11b7-4222-a6f3-6218814bf2bd_chunk2": {
+    "chunk_id": "7f46a370-11b7-4222-a6f3-6218814bf2bd_chunk2",
+    "document_id": "7f46a370-11b7-4222-a6f3-6218814bf2bd",
+    "document_name": "study_modma_vocal_biomarkers.txt",
+    "page": null,
+    "section_label": null,
+    "text": "sensitivity and 78% specificity for MDD case detection.\n   - Pauses are often filled with breath cycles or silent intervals, indicating planning or affective withdrawal.\n\n3. Lower Harmonics-to-Noise Ratio (HNR)\n   - Reduced HNR indicates diminished vocal fold closure efficiency and increased jitter/shimmer.\n   - HNR values 0.8\u20131.5 dB below control ranges are predictive of depressive severity.\n   - Low HNR correlates with both melancholic and atypical depression subtypes.\n\n4. Slower Articulation",
+    "upload_date": "2026-11-22T01:30:52.913977+00:00",
+    "source_metadata": {
+      "category": "medical_study",
+      "subcategory": "vocal_biomarkers",
+      "study_type": "prosody_biomarkers",
+      "population": "Major Depressive Disorder adults",
+      "key_findings": [
+        "reduced_F0_variance",
+        "prolonged_pause_ratio",
+        "lower_HNR",
+        "slower_articulation_rate"
+      ],
+      "intended_use": "diagnosis_support and depression severity indicators",
+      "disclaimer": "Descriptive behavioral indicators from peer-reviewed studies; not a diagnostic tool."
+    }
+  },
+  "7f46a370-11b7-4222-a6f3-6218814bf2bd_chunk3": {
+    "chunk_id": "7f46a370-11b7-4222-a6f3-6218814bf2bd_chunk3",
+    "document_id": "7f46a370-11b7-4222-a6f3-6218814bf2bd",
+    "document_name": "study_modma_vocal_biomarkers.txt",
+    "page": null,
+    "section_label": null,
+    "text": "both melancholic and atypical depression subtypes.\n\n4. Slower Articulation Rate\n   - Reduced syllables-per-second rate during picture description tasks.\n   - Typical articulation rate: 3.2\u20133.8 syllables/sec in controls vs. 2.6\u20133.1 syllables/sec in MDD.\n   - Slower rate is associated with psychomotor retardation item on the HAM-D scale.\n\nCLINICAL IMPLICATIONS:\n- These vocal biomarkers can support (not replace) clinical assessment for depression severity monitoring.\n- Longitudinal tracking of pros",
+    "upload_date": "2026-11-22T01:30:52.913977+00:00",
+    "source_metadata": {
+      "category": "medical_study",
+      "subcategory": "vocal_biomarkers",
+      "study_type": "prosody_biomarkers",
+      "population": "Major Depressive Disorder adults",
+      "key_findings": [
+        "reduced_F0_variance",
+        "prolonged_pause_ratio",
+        "lower_HNR",
+        "slower_articulation_rate"
+      ],
+      "intended_use": "diagnosis_support and depression severity indicators",
+      "disclaimer": "Descriptive behavioral indicators from peer-reviewed studies; not a diagnostic tool."
+    }
+  },
+  "7f46a370-11b7-4222-a6f3-6218814bf2bd_chunk4": {
+    "chunk_id": "7f46a370-11b7-4222-a6f3-6218814bf2bd_chunk4",
+    "document_id": "7f46a370-11b7-4222-a6f3-6218814bf2bd",
+    "document_name": "study_modma_vocal_biomarkers.txt",
+    "page": null,
+    "section_label": null,
+    "text": "essment for depression severity monitoring.\n- Longitudinal tracking of prosody changes may predict treatment response or relapse.\n- Remote speech analysis via telehealth platforms is feasible using these markers.\n- Biomarkers are most effective when combined with other clinical indicators (self-report, behavioral observation).\n\nDISCLAIMER: These findings are descriptive behavioral indicators derived from peer-reviewed literature. \nThey do not constitute a diagnosis and should be interpreted by q",
+    "upload_date": "2026-11-22T01:30:52.913977+00:00",
+    "source_metadata": {
+      "category": "medical_study",
+      "subcategory": "vocal_biomarkers",
+      "study_type": "prosody_biomarkers",
+      "population": "Major Depressive Disorder adults",
+      "key_findings": [
+        "reduced_F0_variance",
+        "prolonged_pause_ratio",
+        "lower_HNR",
+        "slower_articulation_rate"
+      ],
+      "intended_use": "diagnosis_support and depression severity indicators",
+      "disclaimer": "Descriptive behavioral indicators from peer-reviewed studies; not a diagnostic tool."
+    }
+  },
+  "7f46a370-11b7-4222-a6f3-6218814bf2bd_chunk5": {
+    "chunk_id": "7f46a370-11b7-4222-a6f3-6218814bf2bd_chunk5",
+    "document_id": "7f46a370-11b7-4222-a6f3-6218814bf2bd",
+    "document_name": "study_modma_vocal_biomarkers.txt",
+    "page": null,
+    "section_label": null,
+    "text": "erature. \nThey do not constitute a diagnosis and should be interpreted by qualified clinicians in context with \nthe person's full clinical picture.",
+    "upload_date": "2026-11-22T01:30:52.913977+00:00",
+    "source_metadata": {
+      "category": "medical_study",
+      "subcategory": "vocal_biomarkers",
+      "study_type": "prosody_biomarkers",
+      "population": "Major Depressive Disorder adults",
+      "key_findings": [
+        "reduced_F0_variance",
+        "prolonged_pause_ratio",
+        "lower_HNR",
+        "slower_articulation_rate"
+      ],
+      "intended_use": "diagnosis_support and depression severity indicators",
+      "disclaimer": "Descriptive behavioral indicators from peer-reviewed studies; not a diagnostic tool."
+    }
+  },
+  "1fdda2a3-574e-4222-9ca0-bd368c929061_chunk0": {
+    "chunk_id": "1fdda2a3-574e-4222-9ca0-bd368c929061_chunk0",
+    "document_id": "1fdda2a3-574e-4222-9ca0-bd368c929061",
+    "document_name": "study_facs_masked_affect.txt",
+    "page": null,
+    "section_label": null,
+    "text": "STUDY: FACS Analysis of Masked Affect in Depression and Anxiety\n\nThis study uses the Facial Action Coding System (FACS) to quantify subtle facial movement \ndiscrepancies in individuals with depression and anxiety who present with masked affect (i.e., \nreporting distress internally while externally appearing neutral or even cheerful).\n\nACTION UNIT (AU) FINDINGS:\n\n1. AU4 (Brow Lowerer)\n   - Elevated frequency in depressed participants during neutral-task conditions.\n   - Subtle brow lowering that",
+    "upload_date": "2026-11-22T01:31:02.444296+00:00",
+    "source_metadata": {
+      "category": "medical_study",
+      "subcategory": "facs_masked_affect",
+      "method": "FACS_coding",
+      "population": "Depression and anxiety clinical cohorts",
+      "key_findings": [
+        "AU4_brow_lowerer",
+        "AU15_lip_corner_depressor",
+        "Duchenne_AU6+AU12_asymmetry",
+        "downward_head_pitch_drift"
+      ],
+      "intended_use": "diagnosis_support and masked_affect_assessment"
+    }
+  },
+  "1fdda2a3-574e-4222-9ca0-bd368c929061_chunk1": {
+    "chunk_id": "1fdda2a3-574e-4222-9ca0-bd368c929061_chunk1",
+    "document_id": "1fdda2a3-574e-4222-9ca0-bd368c929061",
+    "document_name": "study_facs_masked_affect.txt",
+    "page": null,
+    "section_label": null,
+    "text": "articipants during neutral-task conditions.\n   - Subtle brow lowering that observers often miss without FACS training.\n   - Correlates with self-reported sadness intensity (r = 0.48).\n\n2. AU15 (Lip Corner Depressor)\n   - Frequently co-occurs with AU4 in genuine sadness expressions.\n   - Absent in voluntary \"social smile\" conditions.\n   - When present alone, suggests authentic negative affect rather than polite masking.\n\n3. Duchenne AU6+AU12 Asymmetry in Masked Affect\n   - AU6 (Cheek Raiser) + AU",
+    "upload_date": "2026-11-22T01:31:02.444296+00:00",
+    "source_metadata": {
+      "category": "medical_study",
+      "subcategory": "facs_masked_affect",
+      "method": "FACS_coding",
+      "population": "Depression and anxiety clinical cohorts",
+      "key_findings": [
+        "AU4_brow_lowerer",
+        "AU15_lip_corner_depressor",
+        "Duchenne_AU6+AU12_asymmetry",
+        "downward_head_pitch_drift"
+      ],
+      "intended_use": "diagnosis_support and masked_affect_assessment"
+    }
+  },
+  "1fdda2a3-574e-4222-9ca0-bd368c929061_chunk2": {
+    "chunk_id": "1fdda2a3-574e-4222-9ca0-bd368c929061_chunk2",
+    "document_id": "1fdda2a3-574e-4222-9ca0-bd368c929061",
+    "document_name": "study_facs_masked_affect.txt",
+    "page": null,
+    "section_label": null,
+    "text": ". Duchenne AU6+AU12 Asymmetry in Masked Affect\n   - AU6 (Cheek Raiser) + AU12 (Lip Corner Puller) = genuine Duchenne smile marker.\n   - In masked affect, AU6+AU12 occurs with significantly lower intensity than reported mood.\n   - Asymmetry (one side of face less active) indicates suppressed emotional expression.\n   - Ratio of observed Duchenne intensity to self-reported mood < 0.5 is a reliable masked-affect indicator.\n\n4. Downward Head-Pitch Drift\n   - Slow, progressive downward head movement d",
+    "upload_date": "2026-11-22T01:31:02.444296+00:00",
+    "source_metadata": {
+      "category": "medical_study",
+      "subcategory": "facs_masked_affect",
+      "method": "FACS_coding",
+      "population": "Depression and anxiety clinical cohorts",
+      "key_findings": [
+        "AU4_brow_lowerer",
+        "AU15_lip_corner_depressor",
+        "Duchenne_AU6+AU12_asymmetry",
+        "downward_head_pitch_drift"
+      ],
+      "intended_use": "diagnosis_support and masked_affect_assessment"
+    }
+  },
+  "1fdda2a3-574e-4222-9ca0-bd368c929061_chunk3": {
+    "chunk_id": "1fdda2a3-574e-4222-9ca0-bd368c929061_chunk3",
+    "document_id": "1fdda2a3-574e-4222-9ca0-bd368c929061",
+    "document_name": "study_facs_masked_affect.txt",
+    "page": null,
+    "section_label": null,
+    "text": ". Downward Head-Pitch Drift\n   - Slow, progressive downward head movement during sustained speech or affect reporting.\n   - Correlates with perceived hopelessness scores (Beck Depression Inventory).\n   - Occurs in ~63% of moderate-to-severe MDD cases but < 15% of mild cases.\n   - Independent of eye contact behavior; head-pitch drift persists even with gaze stabilization.\n\nCLINICAL IMPLICATIONS:\n- FACS-coded observations can help clinicians distinguish genuine emotional expression from polite mas",
+    "upload_date": "2026-11-22T01:31:02.444296+00:00",
+    "source_metadata": {
+      "category": "medical_study",
+      "subcategory": "facs_masked_affect",
+      "method": "FACS_coding",
+      "population": "Depression and anxiety clinical cohorts",
+      "key_findings": [
+        "AU4_brow_lowerer",
+        "AU15_lip_corner_depressor",
+        "Duchenne_AU6+AU12_asymmetry",
+        "downward_head_pitch_drift"
+      ],
+      "intended_use": "diagnosis_support and masked_affect_assessment"
+    }
+  },
+  "1fdda2a3-574e-4222-9ca0-bd368c929061_chunk4": {
+    "chunk_id": "1fdda2a3-574e-4222-9ca0-bd368c929061_chunk4",
+    "document_id": "1fdda2a3-574e-4222-9ca0-bd368c929061",
+    "document_name": "study_facs_masked_affect.txt",
+    "page": null,
+    "section_label": null,
+    "text": "an help clinicians distinguish genuine emotional expression from polite masking.\n- Duchenne AU6+AU12 asymmetry ratio is a quantitative metric for masked affect assessment.\n- Head-pitch drift observation is feasible in standard clinical interviews without special equipment.\n- These indicators support (but never replace) clinical judgment and comprehensive assessment.\n- Useful for tracking treatment response: reduction in masked-affect markers may indicate improving congruence between internal sta",
+    "upload_date": "2026-11-22T01:31:02.444296+00:00",
+    "source_metadata": {
+      "category": "medical_study",
+      "subcategory": "facs_masked_affect",
+      "method": "FACS_coding",
+      "population": "Depression and anxiety clinical cohorts",
+      "key_findings": [
+        "AU4_brow_lowerer",
+        "AU15_lip_corner_depressor",
+        "Duchenne_AU6+AU12_asymmetry",
+        "downward_head_pitch_drift"
+      ],
+      "intended_use": "diagnosis_support and masked_affect_assessment"
+    }
+  },
+  "1fdda2a3-574e-4222-9ca0-bd368c929061_chunk5": {
+    "chunk_id": "1fdda2a3-574e-4222-9ca0-bd368c929061_chunk5",
+    "document_id": "1fdda2a3-574e-4222-9ca0-bd368c929061",
+    "document_name": "study_facs_masked_affect.txt",
+    "page": null,
+    "section_label": null,
+    "text": "asked-affect markers may indicate improving congruence between internal state and external expression.\n\nDISCLAIMER: FACS-coded observations are descriptive behavioral indicators. They do not diagnose depression \nor anxiety disorders and should be integrated with validated clinical instruments and the person's \nfull clinical narrative.",
+    "upload_date": "2026-11-22T01:31:02.444296+00:00",
+    "source_metadata": {
+      "category": "medical_study",
+      "subcategory": "facs_masked_affect",
+      "method": "FACS_coding",
+      "population": "Depression and anxiety clinical cohorts",
+      "key_findings": [
+        "AU4_brow_lowerer",
+        "AU15_lip_corner_depressor",
+        "Duchenne_AU6+AU12_asymmetry",
+        "downward_head_pitch_drift"
+      ],
+      "intended_use": "diagnosis_support and masked_affect_assessment"
+    }
+  },
+  "5d35fa1f-f37d-4d4e-aa10-7a9c0d32b0ec_chunk0": {
+    "chunk_id": "5d35fa1f-f37d-4d4e-aa10-7a9c0d32b0ec_chunk0",
+    "document_id": "5d35fa1f-f37d-4d4e-aa10-7a9c0d32b0ec",
+    "document_name": "study_psycholinguistics_pronouns_absolutism.txt",
+    "page": null,
+    "section_label": null,
+    "text": "STUDY: Psycholinguistic findings on first-person singular pronoun self-focus and absolutist word density in depressive rumination and panic.",
+    "upload_date": "2026-11-22T01:31:02.493298+00:00",
+    "source_metadata": {
+      "category": "medical_study",
+      "subcategory": "psycholinguistics"
+    }
+  },
+  "9ff2bca3-8f98-4f3d-811b-01537a667613_chunk0": {
+    "chunk_id": "9ff2bca3-8f98-4f3d-811b-01537a667613_chunk0",
+    "document_id": "9ff2bca3-8f98-4f3d-811b-01537a667613",
+    "document_name": "study_prevention_cbt_behavioral_activation.txt",
+    "page": null,
+    "section_label": null,
+    "text": "PREVENTIVE STEPPED-CARE PROTOCOLS: CBT, Behavioral Activation, and Relapse Prevention for University Students",
+    "upload_date": "2026-11-22T01:31:02.572297+00:00",
+    "source_metadata": {
+      "category": "prevention_protocol"
+    }
   }
 }

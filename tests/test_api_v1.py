@@ -110,6 +110,65 @@ def test_disagreement_is_reported_not_hidden():
     assert agree["state"] == "sad" and agree["disagreement"] is False
 
 
+def test_semantic_salience_gates_neutral_text_and_confident_distress():
+    fuser = LateFusion(abstain_threshold=0.1)
+    clear = fuser.fuse({"text": _p("anxious", 0.9), "audio": _p("happy", 0.9)})
+    neutral = np.full(6, 0.01)
+    neutral[FL.COMMON.index("normal")] = 0.95
+    fallback = fuser.fuse({"text": neutral, "audio": _p("sad", 0.9)})
+    short_text = fuser.fuse(
+        {"text": _p("anxious", 0.9), "audio": _p("sad", 0.9)},
+        reliabilities={"text": 0.25, "audio": 1.0},
+    )
+
+    assert clear["state"] == "anxious"
+    assert clear["modality_weights"]["text"] > clear["modality_weights"]["audio"]
+    assert fallback["state"] == "sad"
+    assert fallback["modality_weights"]["audio"] > fallback["modality_weights"]["text"]
+    assert short_text["modality_weights"]["audio"] > short_text["modality_weights"]["text"]
+
+
+def test_unverified_vision_is_excluded_and_divergence_is_reported_separately():
+    fuser = LateFusion(abstain_threshold=0.1)
+    excluded = fuser.fuse(
+        {"vision": _p("happy", 0.99), "audio": _p("sad", 0.9)},
+        reliabilities={"vision": 0.0, "audio": 1.0},
+    )
+    compared = fuser.fuse(
+        {"vision": _p("happy", 0.9), "audio": _p("sad", 0.9)},
+        visual_obs={"clinical_indicators": {"masked_affect": 0.8}},
+        reliabilities={"vision": 0.8, "audio": 1.0},
+    )
+
+    assert "vision" not in excluded["modalities_used"]
+    synthesis = compared["clinical_synthesis"]
+    assert synthesis["masked_affect_signal"] is True
+    assert synthesis["cross_modal_metrics"]["vision_audio"]["js_divergence"] > 0
+    assert "vision_audio" in synthesis["cross_modal_divergence"]
+
+
+def test_vision_reliability_requires_accepted_quality_and_detector_score():
+    assert A._vision_reliability({
+        "face_detected": True,
+        "faces": [{
+            "detector_confidence": 0.7,
+            "quality": {"is_acceptable": True},
+        }],
+    }) == pytest.approx(0.7)
+    assert A._vision_reliability({
+        "face_detected": True,
+        "faces": [{
+            "detector_confidence": 0.99,
+            "quality": {"is_acceptable": False},
+        }],
+    }) == 0.0
+    assert A._vision_reliability({
+        "face_detected": True,
+        "frames_checked": 0,
+        "face_confidence": 0.9,
+    }) == 0.0
+
+
 def test_clinical_report_aggregates_indicators_and_flags_masking_discrepancy():
     per = {
         "vision": {

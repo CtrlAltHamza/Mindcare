@@ -15,6 +15,17 @@ import os
 # UNVERIFIED hub id (kept from your config). Always check its id2label with model_status()/debug.
 AUDIO_EMOTION_MODEL_ID = os.environ.get("MINDCARE_AUDIO_EMOTION_MODEL", "muhammadsuleman1533/urdu-ser-model-v3")
 URDU_SER_LOCAL_DIR = os.environ.get("MINDCARE_URDU_SER_DIR", "./models/audio/urdu_ser")      # train_urdu_ser.py output
+# Fine-tuned MindCare 6-class Urdu SER (sad, anxious, angry, happy, neutral, surprise). Checked FIRST when present;
+# absent / unusable -> the loaders fall back to the existing checkpoints. Absolute path anchored to the repository root.
+URDU_SER_MINDCARE_DIR = os.environ.get(
+    "MINDCARE_URDU_SER_MINDCARE_DIR",
+    os.path.join(
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))),
+        "models",
+        "urdu_ser_mindcare",
+    ),
+)
+DISABLE_MINDCARE_SER = os.environ.get("MINDCARE_DISABLE_MINDCARE_SER", "0") == "1"
 # ── English SER (used ONLY when the audio is detected as English) ─────────────
 ENGLISH_SER_LOCAL_DIR = os.environ.get("MINDCARE_ENGLISH_SER_DIR", "./models/audio")
 ENGLISH_SER_HUB_ID = os.environ.get("MINDCARE_ENGLISH_SER_MODEL",

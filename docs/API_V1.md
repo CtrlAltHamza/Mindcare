@@ -10,8 +10,11 @@
 | `POST /predict` | `{text}` | text model result |
 | `POST /chat`, `/chat/reset` | `{message, session_id}` | reply + analysis, stepped-care guidance and up to 3 offline-store citations |
 | `POST /audio/analyze` | multipart `audio` | Urdu ASR + prosody + (fusion) |
+| `POST /audio/ser` | multipart `audio`; optional `language` (defaults to `urdu`) | Urdu-aware SER, prosody, transcript and behavioral indicators |
 | `POST /image/predict` | multipart `image` | expression + pose + quality |
 | `POST /video/predict`, `/video/frame` | multipart `video` / `frame`+`session_id` | video / live-webcam analysis |
+| `POST /video/analyze` | multipart `video`; optional `audio` override and `asr=0` | evenly sampled visual indicators, Urdu SER, semantic-first transcript/audio fusion, `transcript_en_translation` when ASR is enabled, and cross-modal similarity |
+| `POST /video/av-similarity` | multipart `video`; optional `audio` override | audio-visual similarity only; similarity is `null` when no valid visual frames or acoustic evidence are available |
 | `GET /uploads`, `GET /uploads/<id>`, `DELETE /uploads/<id>` | | registry / user-initiated deletion |
 | `GET /health` | | models, retention mode, multimodal status |
 | `GET /portal/users`, `GET /portal/counselors[?user_id=...]` | | role-switching users / counselor directory and connection status |

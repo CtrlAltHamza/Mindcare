@@ -75,5 +75,33 @@
     "upload_date": "2026-11-21T20:16:14.501125+00:00",
     "format": "txt",
     "num_chunks": 9
+  },
+  "7f46a370-11b7-4222-a6f3-6218814bf2bd": {
+    "name": "study_modma_vocal_biomarkers.txt",
+    "file_hash": "b18c0000d550c063606a7c6b098dceb6c68ca32bd466116302a5b0deb8746d26",
+    "upload_date": "2026-11-22T01:30:52.913977+00:00",
+    "format": "txt",
+    "num_chunks": 6
+  },
+  "1fdda2a3-574e-4222-9ca0-bd368c929061": {
+    "name": "study_facs_masked_affect.txt",
+    "file_hash": "b2e671e1e76548424688bfdbda5b00c18603008bb2e3b5c418397b266d2f6290",
+    "upload_date": "2026-11-22T01:31:02.444296+00:00",
+    "format": "txt",
+    "num_chunks": 6
+  },
+  "5d35fa1f-f37d-4d4e-aa10-7a9c0d32b0ec": {
+    "name": "study_psycholinguistics_pronouns_absolutism.txt",
+    "file_hash": "200a2f5e2246e157705979f811b33d563cca6cbcf412d91b30ef1743d761a4bf",
+    "upload_date": "2026-11-22T01:31:02.493298+00:00",
+    "format": "txt",
+    "num_chunks": 1
+  },
+  "9ff2bca3-8f98-4f3d-811b-01537a667613": {
+    "name": "study_prevention_cbt_behavioral_activation.txt",
+    "file_hash": "fbf8d9a969d36c1be005c597682f6aa29166ac43b4506dddbd88276688ffe76c",
+    "upload_date": "2026-11-22T01:31:02.572297+00:00",
+    "format": "txt",
+    "num_chunks": 1
   }
 }

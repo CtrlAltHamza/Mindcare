@@ -39,7 +39,7 @@ def _path_key(path_str: str) -> str:
     return os.path.normcase(os.path.abspath(path_str))
 
 
-def load_test_manifest_paths(manifest_path: Path = TEST_MANIFEST) -> set:
+def read_test_paths(manifest_path: Path = TEST_MANIFEST, root: Path = ROOT) -> set:
     paths = set()
 
     if not manifest_path.exists():
@@ -50,13 +50,18 @@ def load_test_manifest_paths(manifest_path: Path = TEST_MANIFEST) -> set:
             p = row.get("input") or row.get("path")
 
             if p:
+                path = Path(p)
+                if not path.is_absolute():
+                    path = root / path
                 paths.add(
-                    _path_key(
-                        os.fspath(ROOT / p) if not os.path.isabs(p) else p
-                    )
+                    _path_key(os.fspath(path))
                 )
 
     return paths
+
+
+def load_test_manifest_paths(manifest_path: Path = TEST_MANIFEST) -> set:
+    return read_test_paths(manifest_path, ROOT)
 
 
 def load_backbone(backbone_dir: Path = BACKBONE_DIR, device=None):

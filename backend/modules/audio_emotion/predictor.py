@@ -24,9 +24,11 @@ import numpy as np
 from .config import (AUDIO_MIN_WINDOW_SEC, AUDIO_WINDOW_SEC, AUDIO_WINDOW_STRIDE_SEC, DIAGNOSTIC_DISCLAIMER,
                      TARGET_SAMPLE_RATE)
 from .language import resolve_language
-from .model import _get_cached_model, classify_waveform, debug_neural, get_model, model_status
+from .model import (_get_cached_model, classify_waveform, debug_neural, get_model, mindcare_ser_ready, model_status)
 from .preprocessing import (AudioValidationError, decode_audio_bytes, describe_audio, load_audio_from_path,
                             prepare_waveform, slice_windows)
+from .prosody import (extract_temporal_prosody, extract_utterance_prosody, get_baseline, z_scores_from_features,
+                      zscore)
 from .waveform_tone import classify_waveform_tone
 
 logger = logging.getLogger("mindcare.audio_emotion.predictor")
@@ -54,6 +56,58 @@ def _install_urdu_asr() -> None:
 
 def _utc() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+_PITCH_FMIN_HZ, _PITCH_FMAX_HZ = 65.0, 500.0
+
+
+def _speaker_relative_pitch(wave: np.ndarray, sr: int = TARGET_SAMPLE_RATE, max_sec: float = 30.0) -> Optional[dict]:
+    """Pitch variability in speaker-relative semitones: 12*log2(f0 / median_f0).
+
+    Absolute Hz spread scales with the speaker (a high female voice has a larger Hz std than a
+    deep male voice for the SAME expressiveness); semitones relative to the speaker's own median
+    do not. Independent of the saved probe scaler (no feature-dimension change). Returns None when
+    there is too little voiced speech, in which case callers fall back to the legacy Hz logic.
+    """
+    try:
+        import librosa
+        y = np.nan_to_num(np.asarray(wave, dtype=np.float32))[: int(sr * max_sec)]
+        if y.size < int(0.5 * sr):
+            return None
+        frame, hop = 2048, 256
+        f0 = librosa.yin(y, fmin=_PITCH_FMIN_HZ, fmax=_PITCH_FMAX_HZ, sr=sr, frame_length=frame, hop_length=hop)
+        rms = librosa.feature.rms(y=y, frame_length=frame, hop_length=hop)[0]
+        n = min(len(f0), len(rms))
+        f0, rms = f0[:n], rms[:n]
+        voiced = (
+            np.isfinite(f0)
+            & (rms > 0.5 * np.median(rms))                       # energy gate (YIN has no voicing flag)
+            & (f0 > _PITCH_FMIN_HZ * 1.02) & (f0 < _PITCH_FMAX_HZ * 0.98)   # drop search-bound artefacts
+        )
+        v = f0[voiced]
+        if v.size < 10:
+            return None
+        median_f0 = float(np.median(v))
+        semitones = 12.0 * np.log2(v / median_f0)
+        return {
+            "median_f0_hz": round(median_f0, 2),
+            "f0_std_semitones": round(float(np.std(semitones)), 4),
+            "f0_range_semitones": round(float(np.percentile(semitones, 95) - np.percentile(semitones, 5)), 4),
+            "voiced_frames": int(v.size),
+        }
+    except Exception as exc:
+        logger.info("Speaker-relative pitch skipped: %s", exc)
+        return None
+
+
+def _flat_from_z(z: float) -> float:
+    """Low z (flat / slow vs the Urdu-PK baseline) -> high score. z = -1 SD scores 0.5; the baseline mean scores ~0.17."""
+    return float(1.0 / (1.0 + np.exp(1.6 * (z + 1.0))))
+
+
+def _high_from_z(z: float) -> float:
+    """High z (long / frequent vs the Urdu-PK baseline) -> high score. z = +1 SD scores 0.5; the baseline mean scores ~0.17."""
+    return float(1.0 / (1.0 + np.exp(-1.6 * (z - 1.0))))
 
 
 def _empty_audio_clinical_indicators() -> dict:
@@ -107,10 +161,39 @@ def compute_audio_clinical_indicators(result: dict) -> dict:
     def bounded(value):
         return float(np.clip(value, 0.0, 1.0))
 
+    pitch_var = result.get("pitch_variability")
+    pitch_var = pitch_var if isinstance(pitch_var, dict) else {}
+    pitch_std_st = numeric(pitch_var.get("f0_std_semitones"), prosody.get("f0_std_st"))
     pitch_std = numeric(prosody.get("f0_std_hz"), tone.get("pitch_std_hz"))
     dynamic_range = numeric(prosody.get("rms_dyn_db"), tone.get("dynamic_range_db"))
+
+    # Pakistani-Urdu baseline: z-score the prosody so natural Urdu pitch variance / rhythm is not judged against
+    # Western norms. Applied to every clip unless it is explicitly English.
+    use_pk = str(result.get("language") or "").strip().lower() not in ("english", "en")
+    z: dict = {}
+    if use_pk:
+        normalized = result.get("prosody_normalized") if isinstance(result.get("prosody_normalized"), dict) else {}
+        z = {**z_scores_from_features(prosody), **(normalized.get("z") or {})}
+        if "pitch_std_semitones" not in z and pitch_std_st is not None:
+            z_pitch_value = zscore("pitch_std_semitones", pitch_std_st)
+            if z_pitch_value is not None:
+                z["pitch_std_semitones"] = z_pitch_value
+        if z:
+            indicators["evidence"].append(
+                "Scored against an Urdu (Pakistan) speech baseline"
+                + (" (provisional placeholder values)." if get_baseline().get("provisional") else "."))
+
     monotony_parts = []
-    if pitch_std is not None:
+    if "pitch_std_semitones" in z and pitch_std_st is not None:
+        monotony_parts.append(_flat_from_z(z["pitch_std_semitones"]))
+        indicators["evidence"].append(
+            f"Pitch variability: {pitch_std_st:.2f} semitones (z = {z['pitch_std_semitones']:+.2f} vs Urdu baseline).")
+    elif pitch_std_st is not None:
+        # Speaker-relative: ~4 semitones of spread or more reads as fully expressive, 0 as flat.
+        monotony_parts.append(bounded(1.0 - pitch_std_st / 4.0))
+        indicators["evidence"].append(
+            f"Pitch variability: {pitch_std_st:.2f} semitones standard deviation (speaker-relative).")
+    elif pitch_std is not None:
         monotony_parts.append(bounded(1.0 - pitch_std / 50.0))
         indicators["evidence"].append(f"Pitch variability: {pitch_std:.2f} Hz standard deviation.")
     if dynamic_range is not None:
@@ -128,13 +211,16 @@ def compute_audio_clinical_indicators(result: dict) -> dict:
     pause_duration = numeric(prosody.get("pause_mean_sec"), result.get("pause_mean_sec"))
     retardation_parts = []
     if speech_rate is not None:
-        retardation_parts.append(bounded(1.0 - speech_rate / 4.0))
+        retardation_parts.append(
+            _flat_from_z(z["speech_rate_wps"]) if "speech_rate_wps" in z else bounded(1.0 - speech_rate / 4.0))
         indicators["evidence"].append(f"Speech rate: {speech_rate:.2f} words per second.")
     if pause_ratio is not None:
-        retardation_parts.append(bounded(pause_ratio))
+        retardation_parts.append(
+            _high_from_z(z["pause_ratio"]) if "pause_ratio" in z else bounded(pause_ratio))
         indicators["evidence"].append(f"Pause ratio: {pause_ratio:.2f}.")
     if pause_duration is not None:
-        retardation_parts.append(bounded(pause_duration / 2.0))
+        retardation_parts.append(
+            _high_from_z(z["mean_pause_sec"]) if "mean_pause_sec" in z else bounded(pause_duration / 2.0))
         indicators["evidence"].append(f"Mean pause duration: {pause_duration:.2f} seconds.")
     if retardation_parts:
         indicators["psychomotor_speech_retardation"] = round(float(np.mean(retardation_parts)), 4)
@@ -167,6 +253,8 @@ def compute_audio_clinical_indicators(result: dict) -> dict:
         indicators["articulatory_rigidity"] = round(bounded(1.0 / (1.0 + variance)), 4)
         indicators["evidence"].append(f"Variance across MFCC standard deviations: {variance:.4f}.")
 
+    # Alias requested by the report layer (same value as psychomotor_speech_retardation).
+    indicators["psychomotor_retardation"] = indicators["psychomotor_speech_retardation"]
     return indicators
 
 
@@ -258,11 +346,17 @@ def _classify_with_urdu_probe(tone_waveform: np.ndarray):
 
 
 def _classify_with_cached_fallback(waveform: np.ndarray, language: str, tone_waveform: np.ndarray) -> dict:
+    result = None
     if language.strip().lower() in ("urdu", "ur"):
+        if mindcare_ser_ready():                      # fine-tuned MindCare 6-class model first (only if it loaded cleanly)
+            result = classify_waveform(waveform, language="urdu", tone_waveform=tone_waveform)
+            if result.get("status") == "ok":
+                return result
         probe_result = _classify_with_urdu_probe(tone_waveform)
         if probe_result is not None:
             return probe_result
-    result = classify_waveform(waveform, language=language, tone_waveform=tone_waveform)
+    if result is None:
+        result = classify_waveform(waveform, language=language, tone_waveform=tone_waveform)
     if result["status"] != "language_not_supported" or language == "english":
         return result
     logger.info("No local SER checkpoint for %s; falling back to cached English SER or acoustic prosody.", language)
@@ -308,6 +402,9 @@ def _core(wave16k: np.ndarray, language: Optional[str], meta: Optional[dict] = N
               "backend_used": cls["backend_used"], "model": cls["backend_used"],
               "waveform_tone_analysis": cls["waveform_tone_analysis"], "tone_explanation": cls["tone_explanation"],
               "quality": q.quality_label, "_raw": prep.raw}
+    result["pitch_variability"] = _speaker_relative_pitch(prep.raw)
+    result["prosody_normalized"] = extract_utterance_prosody(prep.raw, TARGET_SAMPLE_RATE)
+    result["prosody_temporal"] = extract_temporal_prosody(prep.raw, TARGET_SAMPLE_RATE)      # None for clips < 12 s
     result["clinical_indicators"] = compute_audio_clinical_indicators(result)
     return result
 
@@ -339,7 +436,8 @@ def predict(audio_path: str, language: Optional[str] = None) -> dict:
 
 
 # ── mental-state fusion ───────────────────────────────────────────────────────
-_TONE_TO_STATE = {"happy": "happy", "neutral": "normal", "sad": "sad", "angry": "angry"}
+_TONE_TO_STATE = {"happy": "happy", "neutral": "normal", "sad": "sad", "angry": "angry",
+                  "anxious": "anxious", "surprise": "normal"}      # MindCare 6-class model adds anxious / surprise
 _STATES = ["normal", "happy", "sad", "angry", "frustrated", "anxious"]
 
 
@@ -508,3 +606,134 @@ def debug_predict_audio(source: Union[str, bytes], filename_hint: str = "audio.w
 
 __all__ = ["predict", "predict_bytes", "predict_waveform", "predict_windows", "predict_windows_from_waveform",
            "get_window_at_timestamp", "debug_predict_audio", "compute_audio_clinical_indicators", "AudioValidationError"]
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# XAI overlay: mel-spectrogram heatmap + voiced F0 curve + pause markers
+# ══════════════════════════════════════════════════════════════════════════════
+_HEATMAP_RENDER_DPI = 150   # 100 = literal 560x200 px PNG; 150 = same layout at 1.5x density (840x300)
+_HEATMAP_PALETTE_COLORS = 64  # palette-quantise to keep the data: URI small (~80 KB); 0 disables
+
+
+def render_audio_heatmap(
+    wave: np.ndarray,
+    sr: int = TARGET_SAMPLE_RATE,
+    max_sec: float = 30.0,
+    min_pause_sec: float = 0.35,
+) -> Optional[str]:
+    """
+    Compact 560x200 px PNG, returned as ``data:image/png;base64,...`` (None on any failure).
+
+    Layers: log-mel spectrogram (heatmap) + voiced F0 contour (cyan line, drawn on the same
+    mel-scaled axis) + pause markers (amber bands for internal silences >= `min_pause_sec`).
+    Uses matplotlib's Agg canvas directly (no pyplot global state -> safe under Flask threads).
+    Descriptive visualisation only; it is not a clinical measurement.
+    """
+    try:
+        import base64
+        import io
+
+        import librosa
+        from matplotlib.backends.backend_agg import FigureCanvasAgg
+        from matplotlib.figure import Figure
+
+        y = np.nan_to_num(np.asarray(wave, dtype=np.float32)).reshape(-1)
+        if sr != TARGET_SAMPLE_RATE:
+            y = librosa.resample(y, orig_sr=sr, target_sr=TARGET_SAMPLE_RATE)
+            sr = TARGET_SAMPLE_RATE
+        y = y[: int(sr * max_sec)]
+        if y.size < int(0.5 * sr):
+            return None
+
+        n_fft, hop, n_mels, fmax = 1024, 256, 64, 8000.0
+        mel = librosa.feature.melspectrogram(
+            y=y, sr=sr, n_fft=n_fft, hop_length=hop, n_mels=n_mels, fmax=fmax)
+        mel_db = librosa.power_to_db(mel, ref=np.max, top_db=70.0)
+        n_frames = mel_db.shape[1]
+        times = librosa.frames_to_time(np.arange(n_frames), sr=sr, hop_length=hop)
+        duration = float(y.size) / sr
+
+        # Frame energy -> speech/pause mask
+        rms = librosa.feature.rms(y=y, frame_length=n_fft, hop_length=hop)[0][:n_frames]
+        if rms.size < n_frames:
+            rms = np.pad(rms, (0, n_frames - rms.size))
+        speech = rms > max(0.10 * float(np.percentile(rms, 95)), 1e-5)
+
+        # Voiced F0 (YIN + energy gate; unvoiced frames -> NaN)
+        fmin_hz, fmax_hz = _PITCH_FMIN_HZ, _PITCH_FMAX_HZ
+        f0 = librosa.yin(y, fmin=fmin_hz, fmax=fmax_hz, sr=sr, frame_length=2048, hop_length=hop)[:n_frames]
+        if f0.size < n_frames:
+            f0 = np.pad(f0, (0, n_frames - f0.size), constant_values=np.nan)
+        voiced = (
+            np.isfinite(f0) & speech
+            & (f0 > fmin_hz * 1.02) & (f0 < fmax_hz * 0.98)
+        )
+        f0 = np.where(voiced, f0, np.nan)
+
+        # Map Hz onto the mel-bin axis so the contour overlays the heatmap faithfully.
+        mel_freqs = librosa.mel_frequencies(n_mels=n_mels, fmin=0.0, fmax=fmax)
+        f0_bin = np.interp(f0, mel_freqs, np.arange(n_mels))
+        f0_bin = np.where(np.isfinite(f0), f0_bin, np.nan)
+
+        # Internal pauses: non-speech runs >= min_pause_sec between first and last speech frame.
+        pauses = []
+        idx = np.flatnonzero(speech)
+        if idx.size:
+            first, last = int(idx[0]), int(idx[-1])
+            min_frames = max(1, int(round(min_pause_sec * sr / hop)))
+            run_start = None
+            for i in range(first, last + 1):
+                if not speech[i]:
+                    run_start = i if run_start is None else run_start
+                elif run_start is not None:
+                    if i - run_start >= min_frames:
+                        pauses.append((times[run_start], times[i]))
+                    run_start = None
+
+        fig = Figure(figsize=(5.6, 2.0), dpi=100, facecolor="#0b1220")
+        FigureCanvasAgg(fig)
+        ax = fig.add_axes([0.095, 0.21, 0.895, 0.70], facecolor="#0b1220")
+        ax.imshow(mel_db, origin="lower", aspect="auto", cmap="magma",
+                  extent=[0.0, duration, 0, n_mels - 1], interpolation="bilinear")
+        for start, end in pauses:
+            ax.axvspan(start, end, ymin=0.0, ymax=1.0, color="#f59e0b", alpha=0.18, lw=0)
+            ax.plot([start, start], [0, n_mels - 1], color="#f59e0b", lw=0.7, alpha=0.9)
+            ax.plot([end, end], [0, n_mels - 1], color="#f59e0b", lw=0.7, alpha=0.9)
+        ax.plot(times, f0_bin, color="#22d3ee", lw=1.5, solid_capstyle="round")
+
+        tick_hz = [250, 500, 1000, 2000, 4000]
+        ax.set_yticks([float(np.interp(h, mel_freqs, np.arange(n_mels))) for h in tick_hz])
+        ax.set_yticklabels(["250", "500", "1k", "2k", "4k"], fontsize=6.5, color="#cbd5e1")
+        ax.tick_params(axis="x", labelsize=6.5, colors="#cbd5e1", length=2)
+        ax.tick_params(axis="y", length=2, colors="#cbd5e1")
+        ax.set_xlim(0.0, duration)
+        ax.set_xlabel("time (s)", fontsize=6.5, color="#cbd5e1", labelpad=1)
+        ax.set_ylabel("Hz (mel scale)", fontsize=6.5, color="#cbd5e1", labelpad=1)
+        for spine in ax.spines.values():
+            spine.set_color("#334155")
+
+        n_voiced = int(np.isfinite(f0).sum())
+        ax.set_title(
+            f"Mel spectrogram \u00b7 voiced F0 (cyan) \u00b7 {len(pauses)} pause{'s' if len(pauses) != 1 else ''} (amber)"
+            + ("" if n_voiced >= 10 else " \u00b7 little voiced speech"),
+            fontsize=7, color="#e2e8f0", loc="left", pad=3)
+
+        buf = io.BytesIO()
+        # Laid out at 560x200 CSS px (5.6x2.0 in @ 100 dpi); rasterised at 1.5x so it prints crisply.
+        fig.savefig(buf, format="png", dpi=_HEATMAP_RENDER_DPI, facecolor=fig.get_facecolor())
+        png_bytes = buf.getvalue()
+        if _HEATMAP_PALETTE_COLORS:
+            try:
+                from PIL import Image
+                quantised = Image.open(io.BytesIO(png_bytes)).convert("RGB").quantize(
+                    colors=_HEATMAP_PALETTE_COLORS, method=Image.Quantize.MEDIANCUT,
+                    dither=Image.Dither.NONE)
+                small = io.BytesIO()
+                quantised.save(small, format="PNG", optimize=True)
+                png_bytes = small.getvalue()
+            except Exception as exc:          # keep the unquantised PNG
+                logger.debug("Heatmap palette quantisation skipped: %s", exc)
+        return "data:image/png;base64," + base64.b64encode(png_bytes).decode("ascii")
+    except Exception as exc:
+        logger.info("Audio heatmap skipped: %s", exc)
+        return None

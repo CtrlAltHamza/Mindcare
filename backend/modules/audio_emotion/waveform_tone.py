@@ -37,6 +37,8 @@ from typing import Dict, Any, Tuple
 import numpy as np
 import librosa
 
+from .prosody import adaptive_pause_from_rms
+
 logger = logging.getLogger("mindcare.audio_emotion.waveform_tone")
 
 TARGET_4_CLASSES = ["happy", "neutral", "sad", "angry"]
@@ -90,8 +92,15 @@ def extract_waveform_tone_features(waveform: np.ndarray, sr: int = 16000) -> Dic
     try:
         f0 = librosa.yin(y, fmin=65, fmax=500, sr=sr, frame_length=1024, hop_length=256)
         # Filter voiced frames by energy to eliminate silence artifacts
-        med_rms = float(np.median(rms_frames)) if len(rms_frames) else 0.0
-        f0_voiced = np.where(rms_frames[:len(f0)] > 0.4 * med_rms, f0, np.nan)
+        # The energy gate must be NOISE-FLOOR ADAPTIVE. The old '> 40 % of the median frame energy' rule passes nearly every
+        # frame when any background bed is present (observed voiced_ratio 0.973 on a 68 s clip). YIN also returns its search
+        # bounds as 'pitch' on aperiodic frames, so those are dropped too. (Still an energy+bounds gate, not true periodicity.)
+        n_f = min(len(f0), len(db_frames))
+        peak_db = float(np.percentile(db_frames, 95))
+        floor_db = float(np.percentile(db_frames, 10))
+        gate_db = max(floor_db + 0.25 * (peak_db - floor_db), peak_db - 40.0)
+        voiced_mask = (db_frames[:n_f] > gate_db) & (f0[:n_f] > 65 * 1.02) & (f0[:n_f] < 500 * 0.98)
+        f0_voiced = np.where(voiced_mask, f0[:n_f], np.nan)
         valid = f0_voiced[np.isfinite(f0_voiced)]
 
         if len(valid) >= 3:
@@ -144,13 +153,17 @@ def extract_waveform_tone_features(waveform: np.ndarray, sr: int = 16000) -> Dic
     except Exception:
         zcr_mean = 0.0
 
-    # 5. Pauses
+    # 5. Pauses: noise-floor ADAPTIVE (shared definition with prosody.py). The fixed top_db rule is kept only for comparison;
+    # it collapses to ~0 whenever a steady background bed sits within ~20 dB of the speech.
     try:
         intervals = librosa.effects.split(y, top_db=28, frame_length=1024, hop_length=256)
         speech_time = float(sum(e - s for s, e in intervals)) / sr
-        pause_ratio = float(max(0.0, 1.0 - speech_time / max(duration, 1e-5)))
+        fixed_pause_ratio = float(max(0.0, 1.0 - speech_time / max(duration, 1e-5)))
     except Exception:
-        pause_ratio = 0.1
+        fixed_pause_ratio = 0.1
+    pause_stats = adaptive_pause_from_rms(rms_frames, 256, sr)
+    pause_ratio = float(pause_stats["ratio"])
+    mean_pause_sec = float(np.mean(pause_stats["internal_sec"])) if pause_stats["internal_sec"] else 0.0
 
     return {
         "duration_sec": round(duration, 3),
@@ -167,6 +180,10 @@ def extract_waveform_tone_features(waveform: np.ndarray, sr: int = 16000) -> Dic
         "zero_crossing_rate": round(zcr_mean, 4),
         "voiced_ratio": round(voiced_ratio, 3),
         "pause_ratio": round(pause_ratio, 3),
+        "pause_ratio_fixed_db": round(fixed_pause_ratio, 3),
+        "mean_pause_sec": round(mean_pause_sec, 3),
+        "n_pauses": int(pause_stats["n_pauses"]),
+        "pause_method": "noise_floor_adaptive",
     }
 
 
