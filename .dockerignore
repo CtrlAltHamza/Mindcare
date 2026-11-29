@@ -1,0 +1,17 @@
+*
+!backend/
+!backend/**
+!models/
+!models/**
+!vector_store/
+!vector_store/**
+!recommendations.py
+**/.env*
+**/__pycache__/
+**/*.pyc
+**/*.db
+**/*.db-*
+**/*.sqlite*
+**/uploads/
+**/hf_cache/
+**/mp_models/
