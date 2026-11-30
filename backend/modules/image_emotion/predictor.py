@@ -34,6 +34,7 @@ from .config import (
 from .detector import FaceBox, FaceDetector, crop_face_padded
 from .rppg import estimate_rppg_hrv, resize_bounded
 from .quality import assess_crop_quality
+from ..fusion.calibration import bounded_temperature, temperature_scale_probabilities
 
 logger = logging.getLogger("mindcare.image_emotion.predictor")
 
@@ -70,6 +71,11 @@ EXPECTED_AUS_BY_EMOTION = {
 }
 
 _LOWER_FACE_AUS = {"AU15", "AU17", "AU23", "AU26"}
+_VISUAL_STERN_GUARD = os.environ.get("MINDCARE_VISUAL_STERN_GUARD", "1") != "0"
+_VISUAL_STERN_MAX_SHIFT = float(os.environ.get("MINDCARE_STERN_MAX_SHIFT", "0.60"))
+_VISUAL_STERN_NO_AU_SHIFT = float(os.environ.get("MINDCARE_STERN_NO_AU_SHIFT", "0.30"))
+_VISUAL_STERN_MIN_ANGER = 0.35
+_VISUAL_ANGER_SUPPORT_FULL = 0.30
 
 
 class ImageValidationError(ValueError):
@@ -682,7 +688,7 @@ def _analyze_faces(image_bgr: np.ndarray) -> List[dict]:
         from .model import classify_faces_batch
         results = classify_faces_batch([entry["crop"] for entry in to_classify])
         for entry, result in zip(to_classify, results):
-            entry["emotion_raw"] = result
+            entry["emotion_raw"] = _calibrated_emotion_result(result)
     return entries
 
 
@@ -716,7 +722,10 @@ def _predict_from_bgr(image_bgr: np.ndarray, debug: bool = False) -> Dict:
     )
     pose_data.pop("_lower_face_hand_occlusion", None)
 
+    pre_guard_probs = dict(probs)                       # temperature-calibrated, BEFORE the stern-vs-anger guard
+    stern_info = {"applied": False, "anger_support": None, "moved": 0.0}
     if not below_floor:
+        probs, stern_info = _apply_visual_stern_guard(probs, au_data)
         probs = _refine_surprise_vs_sad(probs, au_data)
         probs = _resolve_au_ambiguity(probs, au_data)
         ranked = sorted(probs.items(), key=lambda item: item[1], reverse=True)
@@ -786,6 +795,9 @@ def _predict_from_bgr(image_bgr: np.ndarray, debug: bool = False) -> Dict:
     )
     out["ambiguous"] = out["explanation"]["ambiguous"]
     out["visual_reliability"] = compute_visual_reliability(out)
+    # Report that the stern guard ALREADY ran here, so video aggregation does not apply it a second time (it would compound).
+    out["stern_guard"] = stern_info
+    out["probabilities_pre_guard"] = pre_guard_probs
 
     if debug:
         from .model import debug_classify
@@ -848,6 +860,50 @@ def _au_strength(au_data: dict, name: str) -> Optional[float]:
     return min(1.0, max(0.0, value)) if np.isfinite(value) else None
 
 
+def _apply_visual_stern_guard(
+    probabilities: dict,
+    au_data: Optional[dict],
+    enabled: bool = _VISUAL_STERN_GUARD,
+    max_shift: float = _VISUAL_STERN_MAX_SHIFT,
+    no_au_shift: float = _VISUAL_STERN_NO_AU_SHIFT,
+    min_anger: float = _VISUAL_STERN_MIN_ANGER,
+    support_full: float = _VISUAL_ANGER_SUPPORT_FULL,
+) -> tuple[dict, dict]:
+    """Move unsupported anger probability to neutral; ignore uncalibrated AU proxies."""
+    info = {"applied": False, "anger_support": None, "moved": 0.0}
+    normalized = _normalize_probabilities(probabilities) if isinstance(probabilities, dict) else {}
+    if not normalized:
+        return probabilities, info
+    anger_label = "angry" if "angry" in normalized else "anger"
+    if (
+        not enabled
+        or anger_label not in normalized
+        or not np.isfinite(normalized[anger_label])
+        or normalized[anger_label] < min_anger
+        or "neutral" not in normalized
+    ):
+        return normalized, info
+
+    support = None
+    if isinstance(au_data, dict) and au_data.get("available") and au_data.get("calibrated") is not False:
+        values = [_au_strength(au_data, name) for name in ("AU04", "AU05", "AU07", "AU23")]
+        known = [value for value in values if value is not None]
+        support = max(known) if known else None
+    info["anger_support"] = None if support is None else round(support, 3)
+    if support is None:
+        shift_fraction = no_au_shift
+    else:
+        shift_fraction = max_shift * float(np.clip((support_full - support) / support_full, 0.0, 1.0))
+    moved = normalized[anger_label] * float(np.clip(shift_fraction, 0.0, 1.0))
+    if moved <= 1e-6:
+        return normalized, info
+    adjusted = dict(normalized)
+    adjusted[anger_label] -= moved
+    adjusted["neutral"] += moved
+    info.update({"applied": True, "moved": round(moved, 4)})
+    return adjusted, info
+
+
 def _normalize_probabilities(probs: dict) -> dict:
     values = {}
     for label, value in probs.items():
@@ -862,33 +918,31 @@ def _normalize_probabilities(probs: dict) -> dict:
 
 
 def calibrate_probabilities(probs: Optional[dict], temperature: Optional[float] = None) -> Optional[dict]:
-    """Temperature-scale a probability dict: p_i ** (1/T), renormalised (T > 1 softens over-confidence).
-
-    ViT face-emotion heads trained on in-the-wild FER data are over-confident (scores above 0.98 are common) and the error is
-    not random: serious / focused faces are pushed to 'angry'. Softening keeps the ranking but stops one frame from
-    contributing near-certainty. T comes from MINDCARE_FACE_TEMPERATURE (default 1.8); T <= 1 disables it. This corrects
-    CONFIDENCE only - it cannot fix a class bias (see video_emotion._apply_stern_guard for that). Non-finite / negative
-    entries are ignored; returns the input unchanged if nothing usable remains."""
+    """Normalize then soften a face distribution with a bounded post-hoc temperature."""
     if not isinstance(probs, dict) or not probs:
         return probs
     if temperature is None:
-        try:
-            temperature = float(os.environ.get("MINDCARE_FACE_TEMPERATURE", "1.8"))
-        except ValueError:
-            temperature = 1.8
-    values = {}
-    for label, value in probs.items():
-        try:
-            numeric = float(value)
-        except (TypeError, ValueError):
-            continue
-        if np.isfinite(numeric) and numeric >= 0.0:
-            values[label] = max(numeric, 1e-8)
-    if not values or not np.isfinite(temperature) or temperature <= 1.0:
-        return _normalize_probabilities(values) if values else probs
-    scaled = {label: value ** (1.0 / temperature) for label, value in values.items()}
-    total = sum(scaled.values())
-    return {label: value / total for label, value in scaled.items()} if total > 0 else probs
+        temperature = os.environ.get("MINDCARE_FACE_TEMPERATURE", "1.8")
+    bounded = bounded_temperature(temperature, default=1.8, minimum=1.0)
+    return temperature_scale_probabilities(
+        probs, bounded, default=1.8, minimum=1.0
+    )
+
+
+def _calibrated_emotion_result(result: dict) -> dict:
+    if not isinstance(result, dict):
+        return result
+    probabilities = calibrate_probabilities(result.get("probabilities"))
+    if not probabilities:
+        return result
+    ranked = sorted(probabilities.items(), key=lambda item: item[1], reverse=True)
+    return {
+        **result,
+        "emotion": ranked[0][0],
+        "confidence": round(float(ranked[0][1]), 4),
+        "probabilities": probabilities,
+        "top3": [[label, round(float(value), 4)] for label, value in ranked[:3]],
+    }
 
 
 def compute_visual_reliability(prediction: Optional[dict]) -> float:
@@ -1056,7 +1110,7 @@ def predict_frame(
 
             results = classify_faces_batch([e["crop"] for e in to_classify])
             for entry, result in zip(to_classify, results):
-                entry["emotion_raw"] = result
+                entry["emotion_raw"] = _calibrated_emotion_result(result)
 
         classified = [e for e in entries if e["emotion_raw"]]
         if not classified:
@@ -1117,6 +1171,7 @@ def predict_frame(
         )
         pose_data.pop("_lower_face_hand_occlusion", None)
         if not below_floor:
+            probs, _ = _apply_visual_stern_guard(probs, au_data)
             probs = _refine_surprise_vs_sad(probs, au_data)
             probs = _resolve_au_ambiguity(probs, au_data)
             ranked = sorted(probs.items(), key=lambda item: item[1], reverse=True)

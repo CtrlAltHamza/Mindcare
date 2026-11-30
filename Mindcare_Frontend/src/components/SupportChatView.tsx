@@ -43,6 +43,7 @@ export function SupportChatView({
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [actionStatus, setActionStatus] = useState<string | null>(null);
+  const [chatError, setChatError] = useState<string | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -54,19 +55,30 @@ export function SupportChatView({
     if (!trimmed || sending) return;
     setSending(true);
     setInput('');
+    setChatError(null);
     const payload = JSON.stringify({ patientId: patient.id, message: trimmed });
     try {
-      const res = await fetchFlask('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: payload,
-      });
+      const res = await fetchFlask(
+        '/api/chat',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: payload,
+        },
+        { fallbackOnNotFound: true }
+      );
       if (!res.ok) throw new Error(`Support chat request failed (${res.status}).`);
       const data = await res.json();
       await onRefreshWorkspace();
       if (data.crisisTriggered) {
         onTriggerCrisis(data.crisisMatches || []);
       }
+    } catch (err) {
+      setChatError(
+        err instanceof Error
+          ? err.message
+          : 'Could not reach the support companion. Please try again.'
+      );
     } finally {
       setSending(false);
     }
@@ -155,6 +167,15 @@ export function SupportChatView({
             Local Private Thread · Safety Gate Active
           </span>
         </div>
+
+        {chatError && (
+          <div className="mx-6 mt-4 bg-rose-950/60 border border-rose-700/50 text-rose-100 rounded-xl px-3.5 py-2 text-xs flex items-center justify-between">
+            <span>{chatError}</span>
+            <button type="button" onClick={() => setChatError(null)} className="underline text-rose-300">
+              Dismiss
+            </button>
+          </div>
+        )}
 
         {actionStatus && (
           <div className="mx-6 mt-4 bg-emerald-950/60 border border-emerald-700/50 text-emerald-100 rounded-xl px-3.5 py-2 text-xs flex items-center justify-between">

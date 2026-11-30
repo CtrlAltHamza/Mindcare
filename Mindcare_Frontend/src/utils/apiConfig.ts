@@ -6,7 +6,8 @@
 //   3. http://localhost:5000 fallback (the Flask ML backend).
 //
 // `fetchFlask` falls back to the same-origin Express server on network errors;
-// callers can opt into that fallback for HTTP errors when they share an Express route.
+// callers can opt into that fallback for HTTP errors (401/403/404) when they
+// share an Express route that does not require Flask's auth guard.
 
 export const DEFAULT_FLASK_API_BASE = 'http://localhost:5000';
 
@@ -51,7 +52,12 @@ export async function fetchFlask(
   const base = getFlaskApiBase();
   try {
     const response = await fetch(`${base}${path}`, init);
-    if (options.fallbackOnNotFound && response.status === 404) return fetch(path, init);
+    if (
+      options.fallbackOnNotFound &&
+      (response.status === 401 || response.status === 403 || response.status === 404)
+    ) {
+      return fetch(path, init);
+    }
     return response;
   } catch {
     return fetch(path, init);

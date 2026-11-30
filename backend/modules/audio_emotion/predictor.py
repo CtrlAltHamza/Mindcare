@@ -21,8 +21,9 @@ from typing import Optional, Union
 
 import numpy as np
 
-from .config import (AUDIO_MIN_WINDOW_SEC, AUDIO_WINDOW_SEC, AUDIO_WINDOW_STRIDE_SEC, DIAGNOSTIC_DISCLAIMER,
-                     TARGET_SAMPLE_RATE)
+from ..fusion.calibration import temperature_scale_probabilities
+from .config import (ASR_MIN_CONFIDENCE, AUDIO_MIN_WINDOW_SEC, AUDIO_WINDOW_SEC, AUDIO_WINDOW_STRIDE_SEC,
+                     DIAGNOSTIC_DISCLAIMER, TARGET_SAMPLE_RATE)
 from .language import resolve_language
 from .model import (_get_cached_model, classify_waveform, debug_neural, get_model, mindcare_ser_ready, model_status)
 from .preprocessing import (AudioValidationError, decode_audio_bytes, describe_audio, load_audio_from_path,
@@ -295,21 +296,16 @@ def _load_urdu_probe():
 
 
 def _map_urdu_probe_probabilities(labels, values, temperature: float) -> dict:
-    if temperature <= 0:
+    if not np.isfinite(temperature) or temperature <= 0:
         raise ValueError("Urdu SER probability temperature must be positive.")
-    scaled = np.asarray(values, dtype=np.float64)
-    if temperature != 1.0:
-        log_probabilities = np.log(np.clip(scaled, 1e-12, 1.0)) / temperature
-        log_probabilities -= np.max(log_probabilities)
-        scaled = np.exp(log_probabilities)
-    probabilities = {label: 0.0 for label in ("angry", "happy", "neutral", "sad")}
-    for label, probability in zip(labels, scaled):
-        if str(label) in probabilities:
-            probabilities[str(label)] = float(probability)
-    total = sum(probabilities.values())
-    if total <= 0:
+    supported = {label: 0.0 for label in ("angry", "happy", "neutral", "sad")}
+    for label, probability in zip(labels, values):
+        if str(label) in supported:
+            supported[str(label)] += float(probability)
+    calibrated = temperature_scale_probabilities(supported, temperature)
+    if calibrated is None:
         raise ValueError("Urdu SER probe returned no probabilities for supported emotion labels.")
-    return {label: round(value / total, 6) for label, value in probabilities.items()}
+    return {label: round(calibrated[label], 6) for label in supported}
 
 
 def _classify_with_urdu_probe(tone_waveform: np.ndarray):
@@ -369,7 +365,12 @@ def _core(wave16k: np.ndarray, language: Optional[str], meta: Optional[dict] = N
     q = prep.quality
     base = {"duration_seconds": round(len(wave16k) / TARGET_SAMPLE_RATE, 3), "audio_quality": q.quality_label,
             "preprocessing": prep.steps, "input_meta": meta or {}, "disclaimer": DIAGNOSTIC_DISCLAIMER,
-            "audio_disclaimer": DIAGNOSTIC_DISCLAIMER, "is_diagnosis": False, "timestamp": _utc()}
+            "audio_disclaimer": DIAGNOSTIC_DISCLAIMER, "is_diagnosis": False, "timestamp": _utc(),
+            "audio_quality_metrics": {
+                "voiced_speech_sec": round(q.voiced_speech_sec, 3),
+                "voiced_speech_ratio": round(q.voiced_speech_ratio, 4),
+                "snr_db": round(q.snr_db, 2),
+            }}
     if debug:
         describe_audio(wave16k, meta or {}, prep)
     if not q.is_acceptable:
@@ -496,11 +497,25 @@ def predict_bytes(raw_bytes: bytes, filename_hint: str = "audio.wav", language: 
             try:                                              # minimal fallback: transcribe directly
                 from .urdu_asr import get_urdu_asr
                 t = get_urdu_asr().transcribe(raw, TARGET_SAMPLE_RATE)
-                base.update({"transcript": t, "captured_text": t.get("text", "")})
+                confidence = t.get("asr_confidence")
+                try:
+                    low_confidence = t.get("low_confidence") is True or (
+                        confidence is not None and float(confidence) < ASR_MIN_CONFIDENCE
+                    )
+                except (TypeError, ValueError):
+                    low_confidence = t.get("low_confidence") is True
+                base.update({
+                    "transcript": t,
+                    "captured_text": t.get("text", ""),
+                    "semantic_text": "" if low_confidence else t.get("text", ""),
+                    "semantic_fusion_excluded": bool(t.get("text") and low_confidence),
+                })
             except Exception as exc2:
                 base["transcript"] = {"available": False, "text": "", "error": str(exc2)}
                 base["captured_text"] = ""
-        text = base.get("captured_text") or (base.get("transcript") or {}).get("text", "")
+        text = base.get("semantic_text")
+        if text is None:
+            text = base.get("captured_text") or (base.get("transcript") or {}).get("text", "")
         from .urdu_linguistic import analyze_urdu_linguistic_state
         ling = analyze_urdu_linguistic_state(text) if text else None
         base["urdu_linguistic"] = ling

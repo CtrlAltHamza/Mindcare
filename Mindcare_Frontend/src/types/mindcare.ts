@@ -202,6 +202,8 @@ export interface ScreeningRecord {
   audio_heatmap_b64_uri?: string | null;
   video_filmstrip_b64_uris?: string[] | null;
   clinicalReview?: ClinicalReviewNote | null;
+  observationReport?: string | Record<string, unknown> | null;
+  printableReport?: string | Record<string, unknown> | null;
   createdAt: string;
 }
 

@@ -55,11 +55,15 @@ export function ClinicalAssistantView({
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (authToken) headers.Authorization = `Bearer ${authToken}`;
 
-      const res = await fetchFlask('/api/chat', {
-        method: 'POST',
-        headers,
-        body,
-      });
+      const res = await fetchFlask(
+        '/api/chat',
+        {
+          method: 'POST',
+          headers,
+          body,
+        },
+        { fallbackOnNotFound: true }
+      );
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Clinical RAG lookup failed');
 
@@ -67,7 +71,7 @@ export function ClinicalAssistantView({
         {
           id: `rag-${Date.now()}`,
           query: trimmed,
-          reply: data.reply || '',
+          reply: data.reply || data.answer || '',
           sources: data.sources || [],
           createdAt: new Date().toISOString(),
         },

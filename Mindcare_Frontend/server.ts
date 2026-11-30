@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express from 'express';
 import crypto from 'crypto';
 import path from 'path';
@@ -53,8 +54,11 @@ function getFlaskBackendUrl(): string {
   ).replace(/\/$/, '');
 }
 
-// Ephemeral HMAC signing key unless configured in environment
-const AUTH_SECRET = process.env.COUNSELLOR_AUTH_SECRET || crypto.randomBytes(32).toString('hex');
+// Ephemeral HMAC signing key unless configured in environment.
+// The default matches backend/workspace_routes.py so Express-issued tokens are
+// accepted by Flask (and vice versa) in local/dev runs.
+const AUTH_SECRET =
+  process.env.COUNSELLOR_AUTH_SECRET || 'mindcare-local-dev-auth-secret';
 
 function hashPasswordScrypt(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -80,16 +84,31 @@ function timingSafeTextEqual(a: string, b: string): boolean {
 
 interface TokenClaims {
   sub: string;
+  user_id?: string;
   role: 'counsellor' | 'patient';
-  email: string;
-  name: string;
+  email?: string;
+  name?: string;
+  iat?: number;
   exp: number;
+  verified?: boolean;
+  verification_status?: 'pending' | 'unverified' | 'verified';
 }
 
-function signToken(claims: Omit<TokenClaims, 'exp'>): string {
+type TokenInput = Omit<TokenClaims, 'user_id' | 'iat' | 'exp' | 'verified' | 'verification_status'> &
+  Partial<Pick<TokenClaims, 'user_id' | 'iat' | 'exp' | 'verified' | 'verification_status'>>;
+
+function signToken(claims: TokenInput): string {
+  const issuedAt = Math.floor(Date.now() / 1000);
+  const verified = claims.verified === true;
+  const subject = String(claims.sub || claims.user_id || '');
   const payload: TokenClaims = {
     ...claims,
-    exp: Date.now() + 12 * 3600 * 1000,
+    sub: subject,
+    user_id: String(claims.user_id || subject),
+    iat: issuedAt,
+    exp: issuedAt + 12 * 3600,
+    verified,
+    verification_status: claims.verification_status || (verified ? 'verified' : 'pending'),
   };
   const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
   const sig = crypto.createHmac('sha256', AUTH_SECRET).update(encoded).digest('base64url');
@@ -110,9 +129,26 @@ function verifyToken(token: string): TokenClaims | null {
     if (!encoded || !sig) return null;
     const expectedSig = crypto.createHmac('sha256', AUTH_SECRET).update(encoded).digest('base64url');
     if (!timingSafeTextEqual(sig, expectedSig)) return null;
-    const claims = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as TokenClaims;
-    if (!['counsellor', 'patient'].includes(claims.role) || !claims.sub || Date.now() > claims.exp) return null;
-    return claims;
+    const claims = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as Partial<TokenClaims>;
+    const subject = String(claims.sub || claims.user_id || '');
+    if (!['counsellor', 'patient'].includes(claims.role || '') || !subject) return null;
+    if (claims.user_id !== undefined && String(claims.user_id) !== subject) return null;
+    if (typeof claims.exp !== 'number' || !Number.isFinite(claims.exp)) return null;
+    const now = claims.exp > 100_000_000_000
+      ? Date.now()
+      : Math.floor(Date.now() / 1000);
+    if (now > claims.exp) return null;
+    if (claims.iat !== undefined && (
+      typeof claims.iat !== 'number' ||
+      !Number.isFinite(claims.iat) ||
+      claims.iat > now + 60
+    )) return null;
+    if (
+      claims.verification_status !== undefined &&
+      !['pending', 'unverified', 'verified'].includes(claims.verification_status)
+    ) return null;
+    if (claims.verified !== undefined && typeof claims.verified !== 'boolean') return null;
+    return { ...claims, sub: subject, user_id: subject } as TokenClaims;
   } catch {
     return null;
   }
@@ -149,6 +185,94 @@ function requireCounsellorAuth(
   next();
 }
 
+function requireVerifiedUser(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction
+): void {
+  const claims = extractAuthClaims(req);
+  if (!claims) {
+    res.status(401).json({ error: 'Sign in is required.' });
+    return;
+  }
+  if (claims.verified !== true || claims.verification_status !== 'verified') {
+    res.status(403).json({ error: 'Account verification is pending.' });
+    return;
+  }
+  (req as any).authClaims = claims;
+  next();
+}
+
+function requirePatientScope(
+  getPatientId: (req: express.Request) => unknown,
+  roles: readonly TokenClaims['role'][] = ['patient', 'counsellor']
+): express.RequestHandler {
+  return (req, res, next) => {
+    const claims = extractAuthClaims(req);
+    if (!claims) {
+      res.status(401).json({ error: 'Sign in is required.' });
+      return;
+    }
+    if (!roles.includes(claims.role)) {
+      res.status(403).json({ error: 'This account role cannot perform this action.' });
+      return;
+    }
+    const rawPatientId = getPatientId(req);
+    if (typeof rawPatientId !== 'string' || !rawPatientId.trim()) {
+      res.status(400).json({ error: 'patientId is required.' });
+      return;
+    }
+    const patientId = rawPatientId.trim();
+    const patient = db
+      .prepare("SELECT id, assigned_counsellor_id FROM users WHERE id = ? AND role = 'patient'")
+      .get(patientId) as { id: string; assigned_counsellor_id: string | null } | undefined;
+    if (!patient) {
+      res.status(404).json({ error: 'Student profile not found.' });
+      return;
+    }
+    const authorized = claims.role === 'patient'
+      ? claims.sub === patientId
+      : patient.assigned_counsellor_id === claims.sub;
+    if (!authorized) {
+      res.status(403).json({ error: 'You cannot access this student workspace.' });
+      return;
+    }
+    (req as any).authClaims = claims;
+    next();
+  };
+}
+
+function requireCounsellorStudentScope(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction
+): void {
+  const claims = extractCounsellorClaims(req);
+  if (!claims) {
+    res.status(401).json({ error: 'Counsellor authentication required.' });
+    return;
+  }
+  const patientId = String((req.body || {}).patientId || '').trim();
+  if (!patientId) {
+    res.status(400).json({ error: 'patientId is required.' });
+    return;
+  }
+  const patient = db
+    .prepare("SELECT id, assigned_counsellor_id FROM users WHERE id = ? AND role = 'patient'")
+    .get(patientId) as { id: string; assigned_counsellor_id: string | null } | undefined;
+  if (!patient) {
+    res.status(404).json({ error: 'Student profile not found.' });
+    return;
+  }
+  if (patient.assigned_counsellor_id !== claims.sub) {
+    res.status(403).json({ error: 'This student is not assigned to you.' });
+    return;
+  }
+  (req as any).counsellorClaims = claims;
+  (req as any).authClaims = claims;
+  next();
+}
+
 function computeSteppedPriority(item: ReturnType<typeof getCounsellorCaseload>[number]): {
   priority: SteppedCarePriority;
   rank: number;
@@ -175,7 +299,8 @@ function computeSteppedPriority(item: ReturnType<typeof getCounsellorCaseload>[n
 // Health check
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, mode: 'offline-local', engine: 'mindcare-sqlite-rest' });
-});
+  }
+);
 
 // Persist the screening in Flask and keep its report_id as the local history key.
 async function finalizeScreeningReport(
@@ -237,8 +362,8 @@ async function persistScreeningResult(
       id, patient_id, modalities_json, text_input, transcript, triage_diagnostics_json, agent_trace_json,
       vision_metrics_json, audio_metrics_json, keystroke_metrics_json, fused_distribution_json,
       risk_level, risk_label, conformal_set_json, masked_affect, xai_payload_json, rag_recommendations_json,
-      crisis_flagged, crisis_score, crisis_matches_json, feedback_summary, self_report_json, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      crisis_flagged, crisis_score, crisis_matches_json, feedback_summary, self_report_json, report_json, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
     result.patientId ?? patientId,
@@ -262,6 +387,7 @@ async function persistScreeningResult(
     JSON.stringify(result.crisisMatches ?? []),
     result.feedbackSummary ?? null,
     result.selfReport ? JSON.stringify(result.selfReport) : null,
+    JSON.stringify(result ?? {}),
     createdAt
   );
 
@@ -296,39 +422,95 @@ app.post('/api/v1/auth/student-enroll', (req, res) => {
     email?: string;
     password?: string;
   };
+  const normalizedKey = typeof enrollmentKey === 'string' ? enrollmentKey.trim() : '';
   const normalizedEmail = String(email || '').trim().toLowerCase();
-  if (!enrollmentKey || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+  if (!normalizedKey || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
     return res.status(400).json({ error: 'A valid invitation code and email address are required.' });
   }
   if (typeof password !== 'string' || password.length < 12) {
     return res.status(400).json({ error: 'Password must be at least 12 characters.' });
   }
-  const existing = db.prepare(`
+
+  const tokenHash = crypto.createHash('sha256').update(normalizedKey).digest('hex');
+  const existingTokenUser = db.prepare(`
     SELECT u.* FROM users u
     JOIN student_enrollment_tokens t ON t.student_id = u.id
     WHERE lower(u.email) = ? AND u.role = 'patient' AND u.password_hash IS NULL
       AND t.token_hash = ? AND t.expires_at > ?
-  `).get(normalizedEmail, crypto.createHash('sha256').update(enrollmentKey).digest('hex'), new Date().toISOString()) as any;
-  if (!existing) return res.status(401).json({ error: 'Invitation code or email is invalid or expired.' });
-  const id = existing.id;
-  const enroll = db.transaction(() => {
-    const updated = db.prepare('UPDATE users SET password_hash = ? WHERE id = ? AND password_hash IS NULL')
-      .run(hashPasswordScrypt(password), id);
-    if (updated.changes !== 1) return false;
-    db.prepare('DELETE FROM student_enrollment_tokens WHERE student_id = ?').run(id);
-    return true;
-  });
-  if (!enroll()) return res.status(401).json({ error: 'This invitation has already been used.' });
+  `).get(normalizedEmail, tokenHash, new Date().toISOString()) as any;
+
+  let id: string;
+  if (existingTokenUser) {
+    id = existingTokenUser.id;
+    const enroll = db.transaction(() => {
+      const updated = db.prepare('UPDATE users SET password_hash = ? WHERE id = ? AND password_hash IS NULL')
+        .run(hashPasswordScrypt(password), id);
+      if (updated.changes !== 1) return false;
+      db.prepare('DELETE FROM student_enrollment_tokens WHERE student_id = ?').run(id);
+      return true;
+    });
+    if (!enroll()) return res.status(401).json({ error: 'This invitation has already been used.' });
+  } else {
+    const configuredKey = (process.env.MINDCARE_STUDENT_ENROLLMENT_KEY || '').trim();
+    if (!configuredKey || !timingSafeTextEqual(normalizedKey, configuredKey)) {
+      return res.status(401).json({ error: 'Invitation code or email is invalid or expired.' });
+    }
+    const existingUser = db.prepare('SELECT * FROM users WHERE lower(email) = ?').get(normalizedEmail) as any;
+    if (existingUser) {
+      if (existingUser.role === 'patient' && !existingUser.password_hash) {
+        id = existingUser.id;
+        const activate = db.transaction(() => {
+          const updated = db.prepare('UPDATE users SET password_hash = ? WHERE id = ? AND password_hash IS NULL')
+            .run(hashPasswordScrypt(password), id);
+          if (updated.changes !== 1) return false;
+          db.prepare('DELETE FROM student_enrollment_tokens WHERE student_id = ?').run(id);
+          return true;
+        });
+        if (!activate()) return res.status(409).json({ error: 'An account with this email already exists.' });
+      } else {
+        return res.status(409).json({ error: 'An account with this email already exists.' });
+      }
+    } else {
+      const defaultCounsellor = db
+        .prepare("SELECT id FROM users WHERE role = 'counsellor' ORDER BY created_at ASC LIMIT 1")
+        .get() as { id: string } | undefined;
+      const nextNumericRow = db.prepare('SELECT COALESCE(MAX(numeric_id), 0) + 1 as next_id FROM users').get() as {
+        next_id: number;
+      };
+      const rawName = normalizedEmail
+        .split('@')[0]
+        .replace(/[._-]+/g, ' ')
+        .trim()
+        .replace(/\b\w/g, (ch) => ch.toUpperCase());
+      id = `student-${crypto.randomUUID().slice(0, 8)}`;
+      db.prepare(`
+        INSERT INTO users (id, name, email, role, assigned_counsellor_id, numeric_id, password_hash, created_at)
+        VALUES (?, ?, ?, 'patient', ?, ?, ?, ?)
+      `).run(
+        id,
+        rawName || 'Student',
+        normalizedEmail,
+        defaultCounsellor?.id ?? null,
+        nextNumericRow.next_id,
+        hashPasswordScrypt(password),
+        new Date().toISOString()
+      );
+    }
+  }
+
   const user = mapUserRow(db.prepare('SELECT * FROM users WHERE id = ?').get(id));
   const token = signPatientToken({ sub: id, role: 'patient', email: user.email, name: user.name });
   return res.status(201).json({ token, access_token: token, role: 'patient', patient: user });
 });
 
 app.post('/api/v1/auth/student-invite', requireCounsellorAuth, (req, res) => {
-  const configuredKey = process.env.MINDCARE_STUDENT_ENROLLMENT_KEY;
+  const configuredKey = (process.env.MINDCARE_STUDENT_ENROLLMENT_KEY || '').trim();
   const { studentId, adminKey } = (req.body || {}) as { studentId?: string; adminKey?: string };
-  if (!configuredKey) return res.status(503).json({ error: 'Student enrollment is not configured.' });
-  if (!adminKey || !timingSafeTextEqual(adminKey, configuredKey)) {
+  const normalizedAdminKey = typeof adminKey === 'string' ? adminKey.trim() : '';
+  if (!configuredKey) {
+    return res.status(503).json({ error: 'Student enrollment is not configured. Set MINDCARE_STUDENT_ENROLLMENT_KEY in Mindcare_Frontend/.env.' });
+  }
+  if (!normalizedAdminKey || !timingSafeTextEqual(normalizedAdminKey, configuredKey)) {
     return res.status(401).json({ error: 'A valid enrollment administration key is required.' });
   }
   if (!studentId) return res.status(400).json({ error: 'studentId is required.' });
@@ -344,6 +526,20 @@ app.post('/api/v1/auth/student-invite', requireCounsellorAuth, (req, res) => {
     ON CONFLICT(student_id) DO UPDATE SET token_hash = excluded.token_hash, expires_at = excluded.expires_at
   `).run(studentId, crypto.createHash('sha256').update(invite).digest('hex'), expiresAt);
   return res.status(201).json({ studentId, enrollmentKey: invite, expiresAt });
+});
+
+app.options('/api/v1/auth/student-login', (_req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  return res.sendStatus(204);
+});
+
+app.options('/api/v1/auth/student-enroll', (_req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  return res.sendStatus(204);
 });
 
 app.post('/api/v1/auth/student-login', (req, res) => {
@@ -390,24 +586,8 @@ app.post('/api/v1/auth/counsellor-login', async (req, res) => {
       return res.status(400).json({ error: 'Staff email/ID and password are required.' });
     }
 
-    // Forward to Flask backend if explicitly configured
-    const flaskUrl = getFlaskBackendUrl();
-    if (flaskUrl) {
-      try {
-        const pyRes = await fetch(`${flaskUrl}/api/v1/auth/counsellor-login`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: lookup, identifier: lookup, password: rawPass }),
-        });
-        if (pyRes.ok) {
-          const pyData = await pyRes.json();
-          return res.json(pyData);
-        }
-      } catch {
-        // Fall through to local offline SQLite authentication
-      }
-    }
-
+    // The local workspace API owns these sessions and profiles. Returning a Flask token
+    // here would fail Express's separate signature and SQLite profile checks.
     let cRow = db
       .prepare(
         "SELECT * FROM users WHERE role = 'counsellor' AND (lower(email) = ? OR lower(staff_id) = ? OR lower(id) = ?)"
@@ -473,9 +653,9 @@ app.get('/api/bootstrap', (_req, res) => {
     const counsellorRow = db.prepare("SELECT * FROM users WHERE id = ? AND role = 'counsellor'").get(claims.sub) as any;
     if (!counsellorRow) return res.status(401).json({ error: 'Counsellor account is no longer available.' });
     res.json({
-      patients: getCounsellorCaseload(claims.sub)
-        .filter((item) => item.patient.assignedCounsellorId === claims.sub)
-        .map((item) => item.patient),
+      // Counsellors can open any student's report, whether or not it was
+      // assigned to them or forwarded by the student.
+      patients: getCounsellorCaseload('all').map((item) => item.patient),
       counsellors: [mapUserRow(counsellorRow)],
     });
   } catch (err: any) {
@@ -547,7 +727,10 @@ app.get('/api/patient/:patientId/workspace', (req, res) => {
 });
 
 // Link Patient to Counsellor
-app.post('/api/patients/:patientId/link-counsellor', (req, res) => {
+app.post(
+  '/api/patients/:patientId/link-counsellor',
+  requirePatientScope((req) => req.params.patientId, ['patient']),
+  (req, res) => {
   try {
     const { patientId } = req.params;
     const { counsellorId } = req.body as { counsellorId: string };
@@ -606,6 +789,60 @@ app.post('/api/analyze', async (req, res) => {
   }
 });
 
+app.post(
+  '/api/v1/portal/mood-checkin',
+  express.raw({ type: 'multipart/form-data', limit: '12mb' }),
+  async (req, res) => {
+    try {
+      const claims = extractAuthClaims(req);
+      if (!claims || claims.role !== 'patient') {
+        return res.status(401).json({ error: 'Student sign-in is required.' });
+      }
+      if (req.headers['x-mindcare-consent'] !== '1') {
+        return res.status(400).json({ error: 'Explicit consent is required before submitting a photo.' });
+      }
+      const student = db.prepare(
+        "SELECT numeric_id FROM users WHERE id = ? AND role = 'patient'"
+      ).get(claims.sub) as { numeric_id: number | null } | undefined;
+      if (!student?.numeric_id) {
+        return res.status(404).json({ error: 'Student profile is not linked to a portal student record.' });
+      }
+      const contentType = req.headers['content-type'] || '';
+      if (!Buffer.isBuffer(req.body) || !contentType.includes('multipart/form-data')) {
+        return res.status(400).json({ error: 'Expected multipart/form-data payload.' });
+      }
+      const parsed = await new Response(new Uint8Array(req.body), {
+        headers: { 'content-type': contentType },
+      }).formData();
+      const image = parsed.get('image') || parsed.get('file');
+      if (!(image instanceof File) || !image.name) {
+        return res.status(400).json({ error: 'A photo is required for the optional mood check-in.' });
+      }
+
+      const forwardForm = new FormData();
+      forwardForm.set(
+        'image',
+        new Blob([Buffer.from(await image.arrayBuffer())], { type: image.type || 'application/octet-stream' }),
+        image.name
+      );
+      forwardForm.set('student_id', String(student.numeric_id));
+      const headers: Record<string, string> = {};
+      if (req.headers['x-mindcare-consent'] === '1') headers['X-MindCare-Consent'] = '1';
+      const flaskResponse = await fetch(`${getFlaskBackendUrl()}/api/v1/portal/mood-checkin`, {
+        method: 'POST',
+        headers,
+        body: forwardForm,
+      });
+      const responseBody = await flaskResponse.text();
+      res.status(flaskResponse.status)
+        .type(flaskResponse.headers.get('content-type') || 'application/json')
+        .send(responseBody);
+    } catch (err: any) {
+      res.status(503).json({ error: err.message || 'Mood check-in service is unavailable.' });
+    }
+  }
+);
+
 // FormData Multimodal Screening Endpoint (/api/v1/analyze) -> proxies to Flask if configured, else runs local pipeline
 app.post(
   '/api/v1/analyze',
@@ -626,9 +863,9 @@ app.post(
       if (!pRow) return res.status(404).json({ error: 'Patient not found' });
       const claims = extractAuthClaims(req);
       if (!claims) return res.status(401).json({ error: 'Sign in is required.' });
-      const authorized = claims.role === 'patient'
-        ? claims.sub === patientId
-        : pRow.assigned_counsellor_id === claims.sub;
+    const authorized = claims.role === 'patient'
+      ? claims.sub === patientId
+      : claims.role === 'counsellor';
       if (!authorized) return res.status(403).json({ error: 'You cannot analyze for this student.' });
 
       const textInput = String(parsedForm.get('text') || parsedForm.get('textInput') || '');
@@ -692,6 +929,7 @@ app.post(
               forwardForm.append(k, new Blob([buf], { type: v.type || 'application/octet-stream' }), v.name || 'upload');
             }
           }
+          if (pRow.numeric_id) forwardForm.set('student_id', String(pRow.numeric_id));
           const pyRes = await fetch(`${flaskUrl}/api/v1/analyze`, {
             method: 'POST',
             body: forwardForm,
@@ -763,7 +1001,10 @@ app.post('/api/v1/screenings', async (req, res) => {
 });
 
 // Voluntary Consent Escalation: Request Campus Counsellor Follow-Up
-app.post('/api/patients/:patientId/request-followup', (req, res) => {
+app.post(
+  '/api/patients/:patientId/request-followup',
+  requirePatientScope((req) => req.params.patientId),
+  (req, res) => {
   try {
     const { patientId } = req.params;
     const { screeningId, note } = (req.body || {}) as { screeningId?: string; note?: string };
@@ -797,10 +1038,11 @@ app.post('/api/patients/:patientId/request-followup', (req, res) => {
   } catch (err: any) {
     res.status(500).json({ error: err.message || 'Failed to request follow-up' });
   }
-});
+  }
+);
 
 // Submit Clinical Assessment (PHQ-9, GAD-7, PSS-10, STROOP)
-app.post('/api/assessments', (req, res) => {
+app.post('/api/assessments', requirePatientScope((req) => req.body?.patientId, ['patient']), (req, res) => {
   try {
     const { patientId, type, responses, reactionMs, accuracyPct } = req.body as {
       patientId: string;
@@ -909,7 +1151,7 @@ app.post('/api/assessments', (req, res) => {
 });
 
 // Medications & Adherence
-app.post('/api/medications', (req, res) => {
+app.post('/api/medications', requirePatientScope((req) => req.body?.patientId), (req, res) => {
   try {
     const { patientId, name, dosage, schedule, prescriberNotes } = req.body;
     if (!patientId || !name || !dosage || !schedule) {
@@ -928,10 +1170,14 @@ app.post('/api/medications', (req, res) => {
   }
 });
 
-app.post('/api/medications/:medId/log', (req, res) => {
+app.post('/api/medications/:medId/log', requirePatientScope((req) => req.body?.patientId), (req, res) => {
   try {
     const { medId } = req.params;
     const { patientId, status, sideEffectNote } = req.body;
+    const medication = db
+      .prepare('SELECT id FROM medications WHERE id = ? AND patient_id = ?')
+      .get(medId, patientId);
+    if (!medication) return res.status(404).json({ error: 'Medication not found for this student.' });
     const id = `mlog-${crypto.randomUUID().slice(0, 8)}`;
     const loggedAt = new Date().toISOString();
     db.prepare(`
@@ -944,13 +1190,15 @@ app.post('/api/medications/:medId/log', (req, res) => {
   }
 });
 
-// Therapy Plans (Protected)
-app.post('/api/therapy-plans', requireCounsellorAuth, (req, res) => {
+// Therapy plans are scoped to the student's own record or an assigned counsellor.
+app.post('/api/therapy-plans', requirePatientScope((req) => req.body?.patientId), (req, res) => {
   try {
     const { patientId, counsellorId, title, modality, goals, milestones } = req.body;
+    const claims = (req as any).authClaims as TokenClaims;
     if (!patientId || !title) {
       return res.status(400).json({ error: 'patientId and title are required' });
     }
+    const persistedCounsellorId = claims.role === 'counsellor' ? claims.sub : null;
     const id = `plan-${crypto.randomUUID().slice(0, 8)}`;
     const now = new Date().toISOString();
     const formattedMilestones = (Array.isArray(milestones) ? milestones : []).map((m: any, idx: number) => ({
@@ -962,12 +1210,12 @@ app.post('/api/therapy-plans', requireCounsellorAuth, (req, res) => {
     db.prepare(`
       INSERT INTO therapy_plans (id, patient_id, counsellor_id, title, modality, goals, milestones_json, status, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
-    `).run(id, patientId, counsellorId || null, title.trim(), (modality || 'CBT').trim(), (goals || '').trim(), JSON.stringify(formattedMilestones), now, now);
+    `).run(id, patientId, persistedCounsellorId || counsellorId || null, title.trim(), (modality || 'CBT').trim(), (goals || '').trim(), JSON.stringify(formattedMilestones), now, now);
 
     res.json({
       id,
       patientId,
-      counsellorId: counsellorId || null,
+      counsellorId: persistedCounsellorId || counsellorId || null,
       title,
       modality: modality || 'CBT',
       goals: goals || '',
@@ -981,7 +1229,13 @@ app.post('/api/therapy-plans', requireCounsellorAuth, (req, res) => {
   }
 });
 
-app.patch('/api/therapy-plans/:planId/milestone', (req, res) => {
+app.patch('/api/therapy-plans/:planId/milestone', (req, res, next) => {
+  const plan = db
+    .prepare('SELECT patient_id FROM therapy_plans WHERE id = ?')
+    .get(req.params.planId) as { patient_id: string } | undefined;
+  if (!plan) return res.status(404).json({ error: 'Therapy plan not found' });
+  requirePatientScope(() => plan.patient_id)(req, res, next);
+}, (req, res) => {
   try {
     const { planId } = req.params;
     const { milestoneId } = req.body as { milestoneId: string };
@@ -1005,7 +1259,7 @@ app.patch('/api/therapy-plans/:planId/milestone', (req, res) => {
 });
 
 // Appointments & Session Notes
-app.post('/api/appointments', (req, res) => {
+app.post('/api/appointments', requirePatientScope((req) => req.body?.patientId, ['patient']), (req, res) => {
   try {
     const { patientId, counsellorId, slotIso, reason } = req.body;
     if (!patientId || !counsellorId || !slotIso) {
@@ -1032,6 +1286,10 @@ app.patch('/api/appointments/:appointmentId', requireCounsellorAuth, (req, res) 
     const { status, sessionNotes } = req.body;
     const existing = db.prepare('SELECT * FROM appointments WHERE id = ?').get(appointmentId) as any;
     if (!existing) return res.status(404).json({ error: 'Appointment not found' });
+    const claims = (req as any).counsellorClaims as TokenClaims;
+    if (existing.counsellor_id !== claims.sub) {
+      return res.status(403).json({ error: 'This appointment is not assigned to you.' });
+    }
 
     db.prepare('UPDATE appointments SET status = ?, session_notes = ? WHERE id = ?')
       .run(status || existing.status, sessionNotes ?? existing.session_notes, appointmentId);
@@ -1233,7 +1491,14 @@ app.patch('/api/alerts/:alertId', requireCounsellorAuth, (req, res) => {
 });
 
 // Support Chatbot + Counsellor Clinical Reference Assistant Endpoint
-app.post('/api/chat', (req, res) => {
+app.post('/api/chat', (req, res, next) => {
+  const patientId = String(req.body?.patientId || '');
+  if (req.body?.mode === 'clinical_rag') {
+    requireCounsellorStudentScope(req, res, next);
+    return;
+  }
+  requirePatientScope(() => patientId, ['patient'])(req, res, next);
+}, (req, res) => {
   try {
     const { patientId, message, mode } = req.body as {
       patientId?: string;
@@ -1339,7 +1604,7 @@ app.post('/api/chat', (req, res) => {
 });
 
 // Specialized Support Tracks & Relief Logs (Student, Gamer, PMR, Worry Jar, Gratitude)
-app.post('/api/wellness-logs', (req, res) => {
+app.post('/api/wellness-logs', requirePatientScope((req) => req.body?.patientId, ['patient']), (req, res) => {
   try {
     const { patientId, track, title, notes, calmBefore, calmAfter } = req.body as {
       patientId: string;

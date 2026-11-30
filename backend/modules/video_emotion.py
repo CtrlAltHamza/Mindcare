@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 
 from modules.audio_emotion.semantic_fusion import SIX, fuse_semantic_acoustic, to_six
+from modules.fusion.calibration import bounded_temperature
 
 logger = logging.getLogger("mindcare.video_emotion")
 
@@ -26,41 +27,33 @@ _ANGER_SUPPORT_FULL = 0.30
 
 
 def _anger_au_support(au_data: Optional[dict]) -> Optional[float]:
-    """Strongest anger-related AU intensity (0..1), or None when AU evidence is unavailable / low-confidence."""
-    if not isinstance(au_data, dict):
+    """Strongest calibrated anger-related AU intensity, if available."""
+    if not isinstance(au_data, dict) or au_data.get("calibrated") is False:
         return None
     try:
         from modules.image_emotion.predictor import _au_strength
     except (ImportError, OSError):
         return None
     values = [_au_strength(au_data, name) for name in _ANGER_AUS]
-    known = [v for v in values if v is not None]
+    known = [value for value in values if value is not None]
     return max(known) if known else None
 
 
 def _apply_stern_guard(p6: Dict[str, float], au_data: Optional[dict]) -> Tuple[Dict[str, float], Dict[str, object]]:
-    """Move unsupported anger mass to neutral. Returns (distribution, info). Never changes a distribution without cause."""
-    info: Dict[str, object] = {"applied": False, "anger_support": None, "moved": 0.0}
+    """Move unsupported anger mass to neutral using the shared image/video guard."""
     try:
-        angry = float(p6.get("angry", 0.0))
-    except (AttributeError, TypeError, ValueError):
-        return p6, info
-    if not _STERN_GUARD or not np.isfinite(angry) or angry < _STERN_MIN_ANGRY:
-        return p6, info
-    support = _anger_au_support(au_data)
-    info["anger_support"] = None if support is None else round(support, 3)
-    if support is None:
-        shift = _STERN_NO_AU_SHIFT
-    else:
-        shift = _STERN_MAX_SHIFT * float(np.clip((_ANGER_SUPPORT_FULL - support) / _ANGER_SUPPORT_FULL, 0.0, 1.0))
-    moved = p6["angry"] * shift
-    if moved <= 1e-6:
-        return p6, info
-    out = dict(p6)
-    out["angry"] -= moved
-    out["neutral"] += moved
-    info.update({"applied": True, "moved": round(moved, 4)})
-    return out, info
+        from modules.image_emotion.predictor import _apply_visual_stern_guard
+    except (ImportError, OSError):
+        return p6, {"applied": False, "anger_support": None, "moved": 0.0}
+    return _apply_visual_stern_guard(
+        p6,
+        au_data,
+        enabled=_STERN_GUARD,
+        max_shift=_STERN_MAX_SHIFT,
+        no_au_shift=_STERN_NO_AU_SHIFT,
+        min_anger=_STERN_MIN_ANGRY,
+        support_full=_ANGER_SUPPORT_FULL,
+    )
 
 
 def compute_av_similarity(
@@ -106,20 +99,21 @@ def compute_av_similarity_if_valid(
     vision: Dict[str, object],
     audio_probs: Optional[Dict[str, float]],
 ) -> Optional[Dict[str, object]]:
-    """Do not infer alignment from empty frames or absent audio evidence."""
+    """Do not infer alignment without verified visual and acoustic/semantic evidence."""
+    if not isinstance(vision, dict):
+        return None
     try:
         frames_checked = int(vision.get("frames_checked", 0))
     except (TypeError, ValueError):
         frames_checked = 0
     if frames_checked <= 0 or not isinstance(audio_probs, dict):
         return None
-    if "visual_reliability" in vision:
-        try:
-            visual_reliability = float(vision["visual_reliability"])
-        except (TypeError, ValueError):
-            return None
-        if not np.isfinite(visual_reliability) or visual_reliability <= 0.0:
-            return None
+    try:
+        visual_reliability = float(vision.get("visual_reliability", 0.0))
+    except (TypeError, ValueError):
+        return None
+    if not np.isfinite(visual_reliability) or visual_reliability <= 0.0:
+        return None
     vision_probs = vision.get("probabilities")
     try:
         if to_six(vision_probs) is None or to_six(audio_probs) is None:
@@ -248,10 +242,11 @@ def _temporal_summary(records: list) -> Optional[Dict[str, object]]:
 
 
 def _face_temperature() -> float:
-    try:
-        return float(os.environ.get("MINDCARE_FACE_TEMPERATURE", "1.8"))
-    except ValueError:
-        return 1.8
+    return bounded_temperature(
+        os.environ.get("MINDCARE_FACE_TEMPERATURE", "1.8"),
+        default=1.8,
+        minimum=1.0,
+    )
 
 
 def _evaluate_keyframes(keyframes: list, duration: Optional[float] = None) -> Dict[str, object]:
@@ -265,10 +260,6 @@ def _evaluate_keyframes(keyframes: list, duration: Optional[float] = None) -> Di
     diagnostics = []
     try:
         from modules.image_emotion.predictor import predict_image_emotion
-        try:
-            from modules.image_emotion.predictor import calibrate_probabilities
-        except ImportError:
-            calibrate_probabilities = None
     except (ImportError, OSError) as exc:
         return {
             "dominant": None,
@@ -298,24 +289,29 @@ def _evaluate_keyframes(keyframes: list, duration: Optional[float] = None) -> Di
         raw_probabilities_six = to_six(prediction.get("probabilities"))
         if raw_probabilities_six is None:
             continue
-        # 1) temperature-soften the over-confident classifier, 2) move anger the face's own cues do not support to neutral
-        calibrated_input = (calibrate_probabilities(prediction.get("probabilities"))
-                            if calibrate_probabilities else prediction.get("probabilities"))
-        probabilities = to_six(calibrated_input) or raw_probabilities_six
-        guarded, guard = _apply_stern_guard(probabilities, prediction.get("au"))
+        # Image predictions are already temperature-calibrated. The stern-vs-anger guard normally ran INSIDE the predictor
+        # (it reports `stern_guard` + `probabilities_pre_guard`); applying it again here would compound the correction
+        # (angry 0.89 -> 0.44 -> 0.22). Predictors that do not report it (legacy / scripted) are guarded here instead.
+        probabilities = raw_probabilities_six
+        if isinstance(prediction.get("stern_guard"), dict):
+            guarded, guard = probabilities, prediction["stern_guard"]
+            raw_reference = to_six(prediction.get("probabilities_pre_guard")) or raw_probabilities_six
+        else:
+            guarded, guard = _apply_stern_guard(probabilities, prediction.get("au"))
+            raw_reference = raw_probabilities_six
         guard_log.append(guard)
-        # Frame weight = the predictor's input reliability (detector x quality x landmarks x occlusion), falling back to the
-        # verified detector confidence for predictors that do not report it.
+        # Only the predictor's quality-adjusted reliability is eligible for aggregation.
         try:
-            weight = float(prediction.get("visual_reliability", frame_confidence))
+            weight = float(prediction.get("visual_reliability", 0.0))
         except (TypeError, ValueError):
-            weight = frame_confidence
+            weight = 0.0
         if not np.isfinite(weight) or weight <= 0.0:
-            weight = frame_confidence
+            diagnostics.append("A detected face had no positive visual-reliability score.")
+            continue
         weight = float(np.clip(weight, 0.0, 1.0))
         for label in SIX:
             totals[label] += weight * guarded[label]
-            raw_totals[label] += weight * raw_probabilities_six[label]
+            raw_totals[label] += weight * raw_reference[label]
         reliability_sum += weight
         detector_sum += frame_confidence
         frames_checked += 1
@@ -444,7 +440,17 @@ def analyze_video(
     acoustic_probs = audio_result.get("probabilities") or {}
     transcript_text = str(transcript.get("text") or "")
     translated_text = str(translation.get("text") or "")
-    semantic_text = translated_text or transcript_text
+    from modules.audio_emotion.config import ASR_MIN_CONFIDENCE
+
+    transcript_confidence = transcript.get("asr_confidence")
+    try:
+        transcript_reliable = (
+            transcript.get("low_confidence") is not True
+            and (transcript_confidence is None or float(transcript_confidence) >= ASR_MIN_CONFIDENCE)
+        )
+    except (TypeError, ValueError):
+        transcript_reliable = transcript.get("low_confidence") is not True
+    semantic_text = (translated_text or transcript_text) if transcript_reliable else ""
     text_trace = None
     if semantic_text:
         try:
@@ -460,16 +466,12 @@ def analyze_video(
 
     fusion = fuse_semantic_acoustic(
         acoustic_probs,
-        text=transcript_text,
+        text=semantic_text,
         text_trace=text_trace,
         prosody=audio_result.get("prosody_normalized"),
     )
     blended_probs = fusion.get("probabilities") if fusion else {}
-    similarity = (
-        compute_av_similarity_if_valid(vision, blended_probs)
-        if audio_result.get("status") == "success" and acoustic_probs
-        else None
-    )
+    similarity = compute_av_similarity_if_valid(vision, blended_probs) if blended_probs else None
     diagnostics = list(vision.get("diagnostics") or [])
     if audio_note:
         diagnostics.append(audio_note)
@@ -482,6 +484,8 @@ def analyze_video(
         diagnostics.append(f"Urdu ASR unavailable: {transcript['error']}")
     if asr and not translation.get("available") and translation.get("error"):
         diagnostics.append(f"English translation unavailable: {translation['error']}")
+    if asr and transcript.get("available") and not transcript_reliable:
+        diagnostics.append("Low-confidence ASR text was excluded from semantic fusion.")
     if semantic_text and text_trace is None:
         diagnostics.append("Transcript text-emotion model was unavailable; semantic fusion used available Urdu rules/audio.")
     from inference import DIAGNOSTIC_DISCLAIMER

@@ -6,6 +6,9 @@
 | Method & path | Body | Result |
 |---|---|---|
 | `POST /analyze` | multipart/JSON: any of `text`, `audio` file, `image` file; optional `keystroke_metrics` (`wpm`, `backspace_count`, `backspace_rate`, `mean_pause_ms`), `local_hour`, and `stroop_interference_ms` | `{fusion:{state,confidence,abstain,urgent,probabilities,per_modality,disagreement,notes,method}, per_modality, assets[], warnings[], safety_notice}` |
+| `POST /baseline/enroll` | multipart: `user_id` or `student_id`, `image` file | Enrolls only a quality-checked neutral face at `NEUTRAL_BASELINE_MIN_CONFIDENCE` (default `0.60`); replaces that account's baseline |
+| `POST /portal/mood-checkin` | multipart: `student_id`, `image` file; requires `X-MindCare-Consent: 1` | Stores a quality-gated `login_checkin` with optional neutral-baseline deltas; raw image follows retention policy |
+| `GET /portal/students/<student_id>/mood-history` | counsellor bearer/HMAC token | Requires an active counsellor-student assignment; returns longitudinal observations, baseline shifts and divergence flags |
 | `POST /assessment` | `{type, responses, student_id?}` | scale score; records telemetry when a valid student ID is supplied |
 | `POST /predict` | `{text}` | text model result |
 | `POST /chat`, `/chat/reset` | `{message, session_id}` | reply + analysis, stepped-care guidance and up to 3 offline-store citations |
@@ -30,3 +33,7 @@
 
 **`fusion.state`** ∈ `normal | happy | sad | angry | frustrated | anxious | uncertain | crisis`. `crisis` ALWAYS comes from the safety rules and can never be downgraded by a model. `uncertain` means the system abstains (`abstain:true`): show "not sure", never a guess.
 **Label mapping** (approximate; expert review pending): face `disgust→frustrated`, `fear→anxious`, `surprise` dropped; speech `calm→normal`.
+
+When `/analyze` receives an image and an enrolled `user_id` or `student_id` baseline, its response and clinical report include `baseline_comparison`: per-emotion probability differences (`current - baseline`), the current dominant expression label, and a concise non-diagnostic summary. Student image sessions also append a `session` record to mood history. The full result can be saved through `/portal/reports` to retain the comparison with its `report_id`. Cross-upload identity matching is disabled by default (`IDENTITY_MATCH_ENABLED=false`); during testing, different pictures may be uploaded from the same account.
+
+Audio analysis skips clips that fail the voiced-speech or SNR quality gates (`MINDCARE_AUDIO_MIN_VOICED_SEC`, `MINDCARE_AUDIO_MIN_VOICED_RATIO`, and `MINDCARE_AUDIO_MIN_SNR_DB`). Low-confidence Urdu ASR text is excluded from semantic emotion fusion; the arousal/valence guard remains active. Video fusion and cross-modal congruence require at least one accepted face frame with positive `visual_reliability`.

@@ -119,11 +119,15 @@ export function ClinicalDashboard({
     };
 
     try {
-      const res = await fetchFlask('/api/v1/portal/review-note', {
-        method: 'POST',
-        headers,
-        body: payload,
-      });
+      const res = await fetchFlask(
+        '/api/v1/portal/review-note',
+        {
+          method: 'POST',
+          headers,
+          body: payload,
+        },
+        { fallbackOnNotFound: true }
+      );
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         throw new Error(err.error || 'Could not save clinical sign-off note');
@@ -155,19 +159,121 @@ export function ClinicalDashboard({
   }
 
   if (viewerRole === 'patient') {
-    const topState = Object.entries(screening.fusedDistribution || {}).sort((a, b) => b[1] - a[1])[0]?.[0];
+    const fusedEntries = Object.entries(screening.fusedDistribution || {}).sort((a, b) => b[1] - a[1]);
+    const topState = fusedEntries[0]?.[0];
+    const recordedAt = screening.createdAt ? new Date(screening.createdAt) : null;
+    const recordedLabel =
+      recordedAt && !Number.isNaN(recordedAt.getTime()) ? recordedAt.toLocaleString() : 'recently';
+    const visionEntries = Object.entries(screening.visionMetrics || {}).filter(
+      ([, v]) => v !== null && typeof v !== 'object'
+    ) as [string, number | string][];
+    const audioEntries = Object.entries(screening.audioMetrics || {}).filter(
+      ([, v]) => v !== null && typeof v !== 'object'
+    ) as [string, number | string][];
+    const observationReport =
+      (screening as any).observationReport || (screening as any).observation_report || null;
+    const printableReport =
+      (screening as any).printableReport || (screening as any).printable_report || null;
+    const reportText = printableReport || observationReport;
     return (
       <section className="space-y-5 rounded-2xl border border-[#1F322A] bg-[#101B17]/92 p-6 sm:p-8">
         <div>
-          <p className="text-xs font-medium text-emerald-300">Your check-in</p>
-          <h2 className="mt-1 text-xl font-semibold text-[#F0F7F4]">A gentle summary for you</h2>
+          <p className="text-xs font-medium text-emerald-300">Your check-in · {recordedLabel}</p>
+          <h2 className="mt-1 text-xl font-semibold text-[#F0F7F4]">Your full check-in report</h2>
           <p className="mt-2 text-sm leading-relaxed text-[#B7C9C0]">
             {getStudentReflection(topState)} These are limited, automated observations—not a diagnosis or a measure of who you are.
           </p>
           <p className="mt-2 text-xs text-[#95ABA0]">
-            Your report reference: <span className="font-mono">{screening.reportId ?? screening.id}</span>
+            Report reference: <span className="font-mono">{screening.reportId ?? screening.id}</span> · Risk level{' '}
+            {screening.riskLevel}/8 ({screening.riskLabel}) · Channels: {screening.modalities.join(', ')}
           </p>
         </div>
+
+        {fusedEntries.length > 0 && (
+          <div className="rounded-xl border border-[#22372E] bg-[#0B1410]/70 p-4">
+            <p className="text-xs font-semibold text-[#C5D5CD]">Emotion probability distribution</p>
+            <div className="mt-3 space-y-2">
+              {fusedEntries.map(([state, prob]) => (
+                <div key={state} className="flex items-center gap-3 text-xs">
+                  <span className="w-24 shrink-0 capitalize text-[#A5BBB0]">{state}</span>
+                  <div className="h-2 flex-1 overflow-hidden rounded-full bg-[#1B2C25]">
+                    <div
+                      className="h-full rounded-full bg-emerald-500"
+                      style={{ width: `${Math.round(Number(prob) * 100)}%` }}
+                    />
+                  </div>
+                  <span className="w-12 text-right font-mono-tabular text-[#DCE8E2]">
+                    {Math.round(Number(prob) * 100)}%
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {(visionEntries.length > 0 || audioEntries.length > 0) && (
+          <div className="grid gap-4 sm:grid-cols-2">
+            {visionEntries.length > 0 && (
+              <div className="rounded-xl border border-[#22372E] bg-[#0B1410]/70 p-4">
+                <p className="text-xs font-semibold text-[#C5D5CD]">Facial &amp; visual indicators (AUs)</p>
+                <dl className="mt-2 space-y-1 text-xs">
+                  {visionEntries.map(([k, v]) => (
+                    <div key={k} className="flex justify-between gap-2">
+                      <dt className="text-[#95ABA0] capitalize">{k.replace(/_/g, ' ')}</dt>
+                      <dd className="font-mono-tabular text-[#DCE8E2]">
+                        {typeof v === 'number' ? v.toFixed(2) : String(v)}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
+            )}
+            {audioEntries.length > 0 && (
+              <div className="rounded-xl border border-[#22372E] bg-[#0B1410]/70 p-4">
+                <p className="text-xs font-semibold text-[#C5D5CD]">Voice &amp; prosody summary</p>
+                <dl className="mt-2 space-y-1 text-xs">
+                  {audioEntries.map(([k, v]) => (
+                    <div key={k} className="flex justify-between gap-2">
+                      <dt className="text-[#95ABA0] capitalize">{k.replace(/_/g, ' ')}</dt>
+                      <dd className="font-mono-tabular text-[#DCE8E2]">
+                        {typeof v === 'number' ? v.toFixed(2) : String(v)}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
+            )}
+          </div>
+        )}
+
+        {(screening.feedbackSummary || screening.transcript || screening.textInput) && (
+          <div className="rounded-xl border border-[#22372E] bg-[#0B1410]/70 p-4 space-y-1.5">
+            <p className="text-xs font-semibold text-[#C5D5CD]">Text &amp; reflection summary</p>
+            {screening.feedbackSummary && (
+              <p className="text-xs text-[#B7C9C0]">{screening.feedbackSummary}</p>
+            )}
+            {screening.transcript && (
+              <p className="text-xs text-[#95ABA0]">
+                <span className="font-medium">What you shared:</span> {screening.transcript}
+              </p>
+            )}
+            {!screening.transcript && screening.textInput && (
+              <p className="text-xs text-[#95ABA0]">
+                <span className="font-medium">What you wrote:</span> {screening.textInput}
+              </p>
+            )}
+          </div>
+        )}
+
+        {reportText && (
+          <div className="rounded-xl border border-[#22372E] bg-[#0B1410]/70 p-4">
+            <p className="text-xs font-semibold text-[#C5D5CD]">Clinical observation report</p>
+            <pre className="mt-2 whitespace-pre-wrap font-sans text-xs text-[#B7C9C0]">
+              {typeof reportText === 'string' ? reportText : JSON.stringify(reportText, null, 2)}
+            </pre>
+          </div>
+        )}
+
         <label htmlFor="screening-select" className="block text-xs font-medium text-[#A5BBB0]">
           Earlier check-ins
           <select

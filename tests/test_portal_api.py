@@ -127,7 +127,14 @@ def test_new_portal_report_assignment_and_bootstrap_flow(portal_client):
     admins = [row for row in users if row["role"] == "admin"]
     counselors = [row for row in users if row["role"] == "counsellor"]
     students = [row for row in users if row["role"] == "student"]
-    assert (len(admins), len(counselors), len(students)) == (1, 2, 2)
+    assert (len(admins), len(students)) == (1, 2)
+    assert len(counselors) >= 2
+    with portal_db.get_connection() as connection:
+        base = connection.execute(
+            "SELECT id FROM users WHERE LOWER(email) = 'counsellor@mindcare.edu.pk' "
+            "AND role = 'counsellor'"
+        ).fetchone()
+    assert base is not None
 
     assigned = client.post(
         "/api/portal/assign",

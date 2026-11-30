@@ -451,12 +451,10 @@ export function AppointmentsAndSupportWorkspace({
                     <div className="space-y-0.5 min-w-0">
                       <p className="font-semibold text-[#F0F7F4]">
                         {new Date(s.createdAt).toLocaleString()}
-                        {authSession.role === 'counsellor' ? ` · Level ${s.riskLevel}/8 (${s.riskLabel})` : ' · Check-in'}
+                        {` · Level ${s.riskLevel}/8 (${s.riskLabel})`}
                       </p>
                       <p className="text-[#95ABA0] truncate max-w-xl">
-                        {authSession.role === 'counsellor'
-                          ? `Report ${s.reportId ?? s.id} · Channels: ${s.modalities.join(', ')} · ${s.feedbackSummary}`
-                          : 'A personal reflection, available in your check-in summary.'}
+                        {`Report ${s.reportId ?? s.id} · Channels: ${s.modalities.join(', ')} · ${s.feedbackSummary}`}
                       </p>
                     </div>
                     <button
@@ -465,7 +463,7 @@ export function AppointmentsAndSupportWorkspace({
                       className="px-3 py-1.5 rounded-lg border border-[#243A31] bg-[#14221C] hover:bg-[#1A2D25] text-emerald-300 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap"
                     >
                       <FileBarChart2 className="w-3.5 h-3.5" />
-                      {authSession.role === 'counsellor' ? 'View Clinical Report' : 'View My Summary'}
+                      {authSession.role === 'counsellor' ? 'View Clinical Report' : 'View Full Report'}
                     </button>
                   </div>
                 ))}

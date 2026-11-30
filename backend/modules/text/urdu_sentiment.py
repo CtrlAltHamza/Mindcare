@@ -23,6 +23,8 @@ from collections import Counter
 from typing import Dict, List, Optional, Tuple, Any
 import numpy as np
 
+from ..fusion.calibration import bounded_temperature
+
 logger = logging.getLogger("mindcare.text.urdu_sentiment")
 
 _XLMR_URDU_LOCK = threading.Lock()
@@ -75,9 +77,9 @@ def _get_xlmr_urdu() -> Optional[Dict[str, Any]]:
                 if os.path.isfile(calibration_path):
                     try:
                         with open(calibration_path, "r", encoding="utf-8") as calibration_file:
-                            temperature = float(json.load(calibration_file).get("temperature", 1.0))
-                        if not np.isfinite(temperature) or temperature <= 0:
-                            temperature = 1.0
+                            temperature = bounded_temperature(
+                                json.load(calibration_file).get("temperature", 1.0)
+                            )
                     except (OSError, ValueError, TypeError, json.JSONDecodeError):
                         temperature = 1.0
 
@@ -308,13 +310,14 @@ URDU_LEXICON = {
             "اکیلا", "اکیلی", "مایوس", "مایوسی", "تکلیف", "درد", "مردہ", "بےکار", "بوجھ",
             "خالی", "دل ٹوٹ", "افسردہ", "مصیبت", "صدمہ", "حوصلہ ہار", "تباہ", "تاریکی",
             "اندھیرا", "محرومی", "برباد", "رنج", "پژمردہ", "بے بسی", "بیزاری", "موت",
-            "اکتاہٹ", "نقصان", "حسرت", "بے رونق"
+            "اکتاہٹ", "نقصان", "حسرت", "بے رونق", "ارمان", "بچھڑے", "رنجش", "ظلمت",
+            "سوکھے ہوئے پھول", "دل دکھانے", "چھوڑ کے جانے"
         },
         "roman": {
             "udaas", "udasi", "gham", "ghamgeen", "rona", "roti", "rota", "aansu",
             "tanha", "tanhai", "akela", "akeli", "mayoos", "mayoosi", "takleef", "dard",
             "bekaar", "bojh", "khali", "afsurda", "barbaad", "toot", "sad", "depression",
-            "depressed", "bebasi", "mehroom", "bechain"
+            "depressed", "bebasi", "mehroom", "bechain", "toota", "toota hua"
         }
     },
     "angry": {
@@ -357,10 +360,12 @@ URDU_LEXICON = {
     "normal": {
         "urdu": {
             "ٹھیک", "عام", "روزمرہ", "معمول", "صحیح", "کام", "آج", "بات", "خبر",
-            "کتاب", "گھر", "دفتر", "پڑھائی", "دوست", "طبیعت", "حالات"
+            "کتاب", "کتابیں", "لائبریری", "یونیورسٹی", "کلاس", "لیکچر", "گھر", "دفتر",
+            "پڑھائی", "دوست", "طبیعت", "حالات"
         },
         "roman": {
-            "theek", "aam", "normal", "kam", "baat", "routine", "rozmarrah", "sahi", "chal"
+            "theek", "aam", "normal", "kam", "baat", "routine", "rozmarrah", "sahi", "chal",
+            "university", "lecture", "lab", "library", "market", "sabzi", "doodh"
         }
     }
 }
@@ -374,6 +379,17 @@ URDU_INTENSIFIERS = {
     "بہت", "بے حد", "انتہائی", "شدید", "سخت", "زیادہ", "حد سے زیادہ", "مکمل",
     "bohat", "boht", "bht", "bohot", "zyada", "intehai", "shadeed", "sakht", "puree"
 }
+
+_MASKED_URDU_RE = re.compile(
+    r"(?:مگر|لیکن).{0,60}(?:اندر\s+سے|خالی|اداس|غم|تنہا|رونے|درد|ٹوٹ)"
+    r"|اندر\s+سے.{0,40}(?:خالی|اداس|غم|تنہا|درد|ٹوٹ)"
+)
+_MASKED_ROMAN_URDU_RE = re.compile(
+    r"(?:andar\s+se).{0,60}(?:khali|udaas|gham|tanha|toot\w*|dard)"
+    r".{0,60}(?:normal|act|smil\w*|hans\w*)"
+    r"|(?:bas|magar|lekin|but).{0,60}(?:khali|udaas|gham|tanha|toot\w*|dard)",
+    re.IGNORECASE,
+)
 
 
 def is_urdu_or_roman_urdu(text: str) -> bool:
@@ -456,6 +472,10 @@ def analyze_urdu_sentiment(text: str) -> Dict[str, Any]:
     # Score emotions with negation & intensifier context
     scores: Counter = Counter()
     negation_flipped = False
+    masked_sentiment = bool(
+        _MASKED_URDU_RE.search(normalized)
+        if is_script else _MASKED_ROMAN_URDU_RE.search(normalized)
+    )
     for emo in URDU_LEXICON:
         scores[emo] = 0.1  # baseline smoothing
 
@@ -561,7 +581,7 @@ def analyze_urdu_sentiment(text: str) -> Dict[str, Any]:
                     rule_top == "sad" or model_probs["sad"] >= 0.90
                 )
 
-                if negation_flipped or poetic_sadness:
+                if negation_flipped or poetic_sadness or masked_sentiment:
                     fusion_branch = "negation_or_poetic_fusion"
                     blended = {
                         emotion: 0.55 * rule_probs[emotion] + 0.45 * model_probs[emotion]
@@ -573,15 +593,20 @@ def analyze_urdu_sentiment(text: str) -> Dict[str, Any]:
                         + 0.01,
                     )
                 elif not has_rule_cue:
+                    has_explicit_normal_cue = scores["normal"] > 0.1
                     confident_non_sad = max(
                         model_probs[emotion]
                         for emotion in all_emotions if emotion != "sad"
                     ) >= 0.85
-                    rule_weight = 0.20 if confident_non_sad else 0.80
-                    fusion_branch = (
-                        "model_dominant_without_rule_cue"
-                        if confident_non_sad else "rule_dominant_without_rule_cue"
-                    )
+                    if rule_top == "normal" and has_explicit_normal_cue:
+                        rule_weight = 0.85
+                        fusion_branch = "rule_dominant_neutral_cues"
+                    else:
+                        rule_weight = 0.20 if confident_non_sad else 0.80
+                        fusion_branch = (
+                            "model_dominant_without_rule_cue"
+                            if confident_non_sad else "rule_dominant_without_rule_cue"
+                        )
                     blended = {
                         emotion: rule_weight * rule_probs[emotion]
                         + (1.0 - rule_weight) * model_probs[emotion]
@@ -594,7 +619,16 @@ def analyze_urdu_sentiment(text: str) -> Dict[str, Any]:
                             + 1e-6,
                         )
                 elif rule_top in ("angry", "frustrated", "anxious"):
-                    fusion_branch = "negative_class_rebalanced"
+                    model_top = max(model_probs, key=model_probs.get)
+                    conflicting_negative_cue = (
+                        model_top in ("angry", "frustrated", "anxious", "sad")
+                        and model_top != rule_top
+                    )
+                    rule_weight = 0.80 if conflicting_negative_cue else 0.55
+                    fusion_branch = (
+                        "rule_dominant_conflicting_negative_class"
+                        if conflicting_negative_cue else "negative_class_rebalanced"
+                    )
                     negative_classes = ("sad", "angry", "frustrated", "anxious")
                     negative_total = sum(rule_probs[emotion] for emotion in negative_classes)
                     adjusted_model_probs = dict(model_probs)
@@ -606,8 +640,8 @@ def analyze_urdu_sentiment(text: str) -> Dict[str, Any]:
                             + sad_mass * rule_probs[emotion] / negative_total
                         )
                     blended = {
-                        emotion: 0.45 * adjusted_model_probs[emotion]
-                        + 0.55 * rule_probs[emotion]
+                        emotion: (1.0 - rule_weight) * adjusted_model_probs[emotion]
+                        + rule_weight * rule_probs[emotion]
                         for emotion in all_emotions
                     }
                 elif rule_top == "happy" and not negation_flipped:

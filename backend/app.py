@@ -64,6 +64,7 @@ from modules.fusion.labels import COMMON, to_common
 from modules.fusion.runtime import LateFusion
 from modules.fusion.clinical_report import generate_clinical_report as _generate_clinical_report
 from modules.safety.crisis import detect as detect_crisis
+from modules.image_emotion import config as image_emotion_config
 from modules.image_emotion.predictor import process_video
 from modules import portal_db
 
@@ -208,34 +209,46 @@ except Exception as exc:
     logger.error("Text model failed to load: %s", exc)
 
 
-if os.environ.get("MINDCARE_WARMUP_MULTIMODAL", "0") == "1":
+def _warmup_multimodal_models() -> None:
+    """Preload vision, Urdu ASR, fusion, text-embedder, and audio-emotion weights into module singletons."""
+    import numpy as np
 
-    for _label, _fn in (
-        (
-            "vision",
-            lambda: inference.get_vision().detector.detect(
-                __import__("numpy").zeros((64, 64, 3), "uint8")
-            )
-        ),
-        (
-            "urdu-asr",
-            lambda: inference.get_asr().available()
-        ),
-        (
-            "fusion",
-            lambda: inference.get_fusion().load()
-        )
-    ):
+    def _warm_audio_emotion():
+        if hasattr(inference, "_ser") and hasattr(inference._ser, "_load"):
+            inference._ser._load()
+        try:
+            from modules.audio_emotion import predict_waveform
+            predict_waveform(np.zeros(16000, dtype="float32"), 16000, language="urdu")
+        except Exception:
+            pass
 
+    tasks = (
+        ("vision", lambda: inference.get_vision().detector.detect(np.zeros((64, 64, 3), "uint8"))),
+        ("urdu-asr", lambda: inference.get_asr().available()),
+        ("fusion", lambda: inference.get_fusion().load()),
+        ("text-embedder", lambda: inference._embedder.encode(["warmup"])),
+        ("audio-emotion", _warm_audio_emotion),
+    )
+    for _label, _fn in tasks:
         try:
             _fn()
-
+            logger.info("Warm-up of %s complete.", _label)
         except Exception as exc:
-            logger.warning(
-                "Warm-up of %s failed: %s",
-                _label,
-                exc
-            )
+            logger.warning("Warm-up of %s failed: %s", _label, exc)
+
+
+_should_warmup = os.environ.get("MINDCARE_WARMUP_MULTIMODAL", "1") == "1"
+_is_reloader_worker = (
+    os.environ.get("FLASK_DEBUG", "0") != "1"
+    or os.environ.get("WERKZEUG_RUN_MAIN") == "true"
+)
+if _should_warmup and _is_reloader_worker:
+    import threading
+    threading.Thread(
+        target=_warmup_multimodal_models,
+        name="mindcare-model-warmup",
+        daemon=True,
+    ).start()
 
 
 _rag_pipeline = None
@@ -1616,6 +1629,131 @@ def chat():
 
     data = request.get_json(silent=True) or {}
 
+    if data.get("patientId") is not None or data.get("mode") == "clinical_rag":
+        import workspace_routes as _wr
+        claims = _wr._extract_user_claims()
+        if not claims:
+            return jsonify({"error": "Sign in is required.", "status": "error"}), 401
+        msg_text = str(data.get("message") or "").strip()
+        patient_id = str(data.get("patientId") or "").strip()
+        mode = data.get("mode")
+        if mode == "clinical_rag":
+            if claims.get("role") != "counsellor":
+                return jsonify({"error": "Counsellor authentication required for Clinical Reference Assistant.", "status": "error"}), 401
+            if not msg_text:
+                return jsonify({"error": "Query message is required.", "status": "error"}), 400
+            try:
+                rag_res = get_rag_pipeline().query(msg_text, top_k=4)
+                return jsonify(rag_res)
+            except Exception as exc:
+                return jsonify({"answer": f"Clinical RAG unavailable: {exc}", "sources": []})
+
+        if claims.get("role") != "patient" or claims.get("sub") != patient_id:
+            return jsonify({"error": "You can only access your own support chat.", "status": "error"}), 403
+        if not patient_id or not msg_text:
+            return jsonify({"error": "patientId and message are required", "status": "error"}), 400
+
+        with portal_db.get_connection() as conn:
+            _wr._ensure_workspace_tables(conn)
+            p_row = conn.execute("SELECT * FROM workspace_users WHERE id = ?", (patient_id,)).fetchone()
+            if not p_row:
+                return jsonify({"error": "Patient not found", "status": "error"}), 404
+
+            now_p = _wr._now_iso()
+            conn.execute(
+                """
+                INSERT INTO workspace_chat_messages
+                    (id, patient_id, sender, message, action_type, action_label, suggested_counsellor_id, crisis_flagged, created_at)
+                VALUES (?, ?, 'patient', ?, 'none', NULL, NULL, 0, ?)
+                """,
+                (f"chat-u-{uuid.uuid4().hex[:8]}", patient_id, msg_text, now_p),
+            )
+            crisis_hit = detect_crisis(msg_text)
+            is_crisis = bool(isinstance(crisis_hit, dict) and crisis_hit.get("hit"))
+            reply_text = (
+                "Main aapki fikrmand hoon. Apni hifazat ko pehle rakhein — kisi bharosemand shakhs ke saath rahen aur foran local emergency ya Umang (0317-4288665) se rabta karein."
+                if is_crisis
+                else "Thank you for sharing. I am here with you — would you like to try a grounding exercise or book a session with your campus counsellor?"
+            )
+            if _chat and not is_crisis:
+                try:
+                    _res = _chat[0].execute_turn(session_id=patient_id, user_message=msg_text, rag_pipeline=None)
+                    if isinstance(_res, dict) and _res.get("reply"):
+                        reply_text = _res["reply"]
+                except Exception:
+                    pass
+            now_a = _wr._now_iso()
+            conn.execute(
+                """
+                INSERT INTO workspace_chat_messages
+                    (id, patient_id, sender, message, action_type, action_label, suggested_counsellor_id, crisis_flagged, created_at)
+                VALUES (?, ?, 'assistant', ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    f"chat-a-{uuid.uuid4().hex[:8]}",
+                    patient_id,
+                    reply_text,
+                    "book_session" if p_row["assigned_counsellor_id"] else "none",
+                    "Book Session with Linked Counsellor" if p_row["assigned_counsellor_id"] else None,
+                    p_row["assigned_counsellor_id"],
+                    1 if is_crisis else 0,
+                    now_a,
+                ),
+            )
+            if is_crisis:
+                matches = [m.get("phrase", "") for m in crisis_hit.get("matches", [])[:5]]
+                crisis_counsellor_row = conn.execute(
+                    "SELECT id FROM workspace_users WHERE LOWER(email) = 'mindcare@support' LIMIT 1"
+                ).fetchone()
+                crisis_counsellor_id = (
+                    crisis_counsellor_row["id"]
+                    if crisis_counsellor_row
+                    else p_row["assigned_counsellor_id"]
+                )
+                if crisis_counsellor_id:
+                    conn.execute(
+                        "UPDATE workspace_users SET assigned_counsellor_id = ? WHERE id = ?",
+                        (crisis_counsellor_id, patient_id),
+                    )
+                conn.execute(
+                    """
+                    INSERT INTO workspace_alerts
+                        (id, patient_id, counsellor_id, screening_id, risk_level, trigger_channel,
+                         similarity_score, matched_markers_json, status, created_at)
+                    VALUES (?, ?, ?, NULL, 8, 'support_chat_safety_gate', 1.0, ?, 'open', ?)
+                    """,
+                    (
+                        f"alert-{uuid.uuid4().hex[:8]}",
+                        patient_id,
+                        crisis_counsellor_id,
+                        _json.dumps(matches),
+                        now_a,
+                    ),
+                )
+            rows = conn.execute(
+                "SELECT * FROM workspace_chat_messages WHERE patient_id = ? ORDER BY created_at ASC",
+                (patient_id,),
+            ).fetchall()
+            messages = [
+                {
+                    "id": c["id"],
+                    "patientId": c["patient_id"],
+                    "sender": c["sender"],
+                    "message": c["message"],
+                    "actionType": c["action_type"],
+                    "actionLabel": c["action_label"],
+                    "suggestedCounsellorId": c["suggested_counsellor_id"],
+                    "crisisFlagged": bool(c["crisis_flagged"]),
+                    "createdAt": c["created_at"],
+                }
+                for c in rows
+            ]
+            return jsonify({
+                "messages": messages,
+                "crisisTriggered": is_crisis,
+                "crisisMatches": [m.get("phrase", "") for m in (crisis_hit.get("matches", []) if isinstance(crisis_hit, dict) else [])],
+            })
+
     message = str(
         data.get("message", "")
     ).strip()
@@ -2386,6 +2524,357 @@ def _extract_audio_from_video(video_path: str) -> str | None:
         return None
 
 
+def _normalized_emotion_probabilities(probabilities):
+    if not isinstance(probabilities, dict) or not probabilities:
+        return None
+    aliases = {"anger": "angry"}
+    values = {}
+    for label, probability in probabilities.items():
+        if not isinstance(label, str) or not label.strip():
+            return None
+        if isinstance(probability, bool):
+            return None
+        try:
+            value = float(probability)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(value) or value < 0:
+            return None
+        key = label.strip().lower()
+        key = aliases.get(key, key)
+        values[key] = values.get(key, 0.0) + value
+    total = sum(values.values())
+    if total <= 0:
+        return None
+    return {label: value / total for label, value in values.items()}
+
+
+def _baseline_face_quality_error(result):
+    if result.get("face_detected") is not True:
+        return "No face was detected. Please retry with a clear, front-facing neutral photo."
+
+    faces = result.get("faces")
+    quality = result.get("quality")
+    if isinstance(faces, list) and faces:
+        face = faces[0]
+        quality = face.get("quality") if isinstance(face, dict) else None
+        bbox = face.get("bbox") if isinstance(face, dict) else None
+        if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+            return "Face quality could not be verified. Please retry with a clear, front-facing neutral photo."
+        try:
+            face_width, face_height = float(bbox[2]), float(bbox[3])
+            if not math.isfinite(face_width) or not math.isfinite(face_height):
+                raise ValueError("Invalid face bounds.")
+            if min(face_width, face_height) < image_emotion_config.MIN_FACE_SIZE_PX:
+                return "Face quality is too low because the face is too small. Please retry with a closer, clearer photo."
+        except (TypeError, ValueError):
+            return "Face quality could not be verified. Please retry with a clear, front-facing neutral photo."
+        if not isinstance(quality, dict):
+            return "Face quality could not be verified. Please retry with a clear, front-facing neutral photo."
+        detector_confidence = face.get(
+            "detector_confidence", face.get("det_score")
+        )
+        if detector_confidence is not None:
+            try:
+                detector_confidence = float(detector_confidence)
+                if (
+                    not math.isfinite(detector_confidence)
+                    or detector_confidence
+                    < image_emotion_config.FACE_DETECTOR_CONFIDENCE_THRESHOLD
+                ):
+                    return "Face quality is too low because face detection confidence is insufficient. Please retry with a clearer photo."
+            except (TypeError, ValueError):
+                return "Face quality could not be verified. Please retry with a clear, front-facing neutral photo."
+    elif not isinstance(quality, dict):
+        return "Face quality could not be verified. Please retry with a clear, front-facing neutral photo."
+
+    if isinstance(quality, dict):
+        if quality.get("is_acceptable") is False:
+            return "Face quality is too low for baseline enrollment. Please retry with a clearer, well-lit photo."
+        if quality.get("blurred") is True or quality.get("interpolated") is True:
+            return "Face quality is too low for baseline enrollment. Please retry with a clearer, well-lit photo."
+        brightness = quality.get("brightness")
+        if brightness is not None:
+            try:
+                brightness = float(brightness)
+            except (TypeError, ValueError):
+                return "Face quality could not be verified. Please retry with a clear, front-facing neutral photo."
+            if not math.isfinite(brightness) or not (
+                image_emotion_config.MIN_BRIGHTNESS / 255.0
+                <= brightness
+                <= image_emotion_config.MAX_BRIGHTNESS / 255.0
+            ):
+                return "Face quality is too low because the image is poorly lit. Please retry with a clearer, well-lit photo."
+    return None
+
+
+def _compare_to_neutral_baseline(result, baseline):
+    current_probabilities = _normalized_emotion_probabilities(
+        result.get("probabilities")
+    )
+    baseline_probabilities = _normalized_emotion_probabilities(
+        baseline.get("emotion_probabilities")
+    )
+    if not current_probabilities or not baseline_probabilities:
+        return None
+
+    current_label = result.get("emotion") or result.get("dominant_emotion")
+    if not isinstance(current_label, str) or not current_label.strip():
+        current_label = max(current_probabilities, key=current_probabilities.get)
+    current_label = current_label.strip().lower()
+    current_label = {"anger": "angry"}.get(current_label, current_label)
+    emotions = sorted(set(current_probabilities) | set(baseline_probabilities))
+    deltas = {
+        emotion: round(
+            current_probabilities.get(emotion, 0.0)
+            - baseline_probabilities.get(emotion, 0.0),
+            4,
+        )
+        for emotion in emotions
+    }
+    if current_label == "neutral":
+        summary = (
+            "The dominant facial-expression label remains neutral; probability "
+            "deltas show changes from the neutral enrollment baseline."
+        )
+    else:
+        summary = (
+            "Compared with the initial neutral baseline, the current dominant "
+            f"facial-expression label is {current_label}; its probability changed "
+            f"by {deltas.get(current_label, 0.0):+.2f} and neutral changed by "
+            f"{deltas.get('neutral', 0.0):+.2f}."
+        )
+    return {
+        "baseline_label": baseline["label"],
+        "baseline_enrolled_at": baseline["enrolled_at"],
+        "baseline_probabilities": baseline_probabilities,
+        "current_label": current_label,
+        "current_probabilities": current_probabilities,
+        "probability_deltas": deltas,
+        "summary": summary,
+        "not_a_diagnosis": True,
+    }
+
+
+@app.route("/api/baseline/status", methods=["GET"])
+@_guard
+def baseline_status():
+    raw_student_id = request.args.get("student_id")
+    if raw_student_id in (None, ""):
+        return error_response("student_id is required.", 400)
+    try:
+        student_id = _portal_int(raw_student_id, "student_id")
+    except ValueError as exc:
+        return error_response(str(exc), 400)
+    baseline = portal_db.get_student_neutral_baseline(student_id)
+    return jsonify({"has_baseline": baseline is not None, "baseline": baseline}), 200
+
+
+@app.route("/api/baseline/enroll", methods=["POST"])
+@_guard
+def enroll_neutral_baseline():
+    body = request.get_json(silent=True) or {} if request.is_json else {}
+    raw_student_id = body.get("student_id") if request.is_json else request.form.get("student_id")
+    raw_user_id = body.get("user_id") if request.is_json else request.form.get("user_id")
+    student_id = None
+    student_baseline = raw_student_id not in (None, "")
+    try:
+        if student_baseline:
+            student_id = _portal_int(raw_student_id, "student_id")
+        else:
+            user_id = _portal_int(raw_user_id, "user_id")
+    except ValueError as exc:
+        return error_response(str(exc), 400)
+
+    with portal_db.get_connection() as connection:
+        if student_baseline:
+            student_name = f"Student {student_id}"
+            connection.execute(
+                """
+                INSERT OR IGNORE INTO users (id, role, name, email)
+                VALUES (?, 'student', ?, ?)
+                """,
+                (student_id, student_name, f"{student_id}@mindcare.local"),
+            )
+            exists = connection.execute(
+                "SELECT 1 FROM users WHERE id = ? AND role = 'student'",
+                (student_id,),
+            ).fetchone()
+            if not exists:
+                return error_response("Student not found.", 404)
+        elif not _portal_user_exists(connection, user_id, "user"):
+            return error_response("User not found.", 404)
+
+    record, path, err = _persist("image", ("image", "file"))
+    if err:
+        return err
+    if student_baseline:
+        from modules.image_emotion.predictor import predict as predict_visual
+
+        result = predict_visual(path)
+    else:
+        result, _faces = inference.get_vision().analyze_image(path)
+
+    quality_error = _baseline_face_quality_error(result)
+    if quality_error:
+        _finalize_retention(record)
+        return error_response(quality_error, 422)
+
+    probabilities = _normalized_emotion_probabilities(result.get("probabilities"))
+    if not probabilities:
+        _finalize_retention(record)
+        return error_response(
+            "A reliable facial-expression prediction was unavailable. Please retry with a clear neutral photo.",
+            422,
+        )
+    neutral_confidence = probabilities.get("neutral", 0.0)
+    threshold = image_emotion_config.NEUTRAL_BASELINE_MIN_CONFIDENCE
+    top_prob = max(probabilities.values()) if probabilities else 0.0
+    label = result.get("emotion") or result.get("dominant_emotion")
+    is_neutral_label = isinstance(label, str) and label.strip().lower() == "neutral"
+    is_near_neutral = neutral_confidence >= threshold and (top_prob - neutral_confidence) <= 0.10
+    if not is_neutral_label and not is_near_neutral:
+        _finalize_retention(record)
+        return error_response(
+            "Please retry with a neutral-expression photo for baseline enrollment.",
+            422,
+        )
+
+    if neutral_confidence < threshold:
+        _finalize_retention(record)
+        return error_response(
+            "The neutral-expression confidence is below "
+            f"{threshold:.2f}. Please retry with a clearer neutral photo.",
+            422,
+        )
+
+    if student_baseline:
+        reliability = result.get("visual_reliability")
+        try:
+            reliability = float(reliability)
+            if not math.isfinite(reliability) or reliability <= 0.0:
+                _finalize_retention(record)
+                return error_response(
+                    "Face quality is too low for baseline enrollment. Please retry with a clearer photo.",
+                    422,
+                )
+        except (TypeError, ValueError):
+            _finalize_retention(record)
+            return error_response(
+                "Face quality could not be verified. Please retry with a clearer neutral photo.",
+                422,
+            )
+        baseline = portal_db.save_student_neutral_baseline(student_id, probabilities)
+    else:
+        baseline = portal_db.save_neutral_baseline(user_id, probabilities)
+    _finalize_retention(record)
+    return jsonify({"status": "success", "baseline": baseline}), 201
+
+
+@app.route("/api/v1/portal/mood-checkin", methods=["POST"])
+@_guard
+def portal_mood_checkin():
+    if not _consented():
+        return error_response("Explicit consent is required before submitting a photo.", 400)
+    raw_student_id = request.form.get("student_id")
+    if raw_student_id is not None and str(raw_student_id).strip() != "":
+        try:
+            student_id = _portal_int(raw_student_id, "student_id")
+        except ValueError as exc:
+            return error_response(str(exc), 400)
+        with portal_db.get_connection() as connection:
+            student = connection.execute(
+                "SELECT 1 FROM users WHERE id = ? AND role = 'student'",
+                (student_id,),
+            ).fetchone()
+    else:
+        import workspace_routes as _wr
+        claims = _wr._extract_user_claims()
+        if not claims or claims.get("role") != "patient":
+            return error_response("Student sign-in is required.", 401)
+        with portal_db.get_connection() as connection:
+            _wr._ensure_workspace_tables(connection)
+            ws_row = connection.execute(
+                "SELECT * FROM workspace_users WHERE id = ? AND role = 'patient'",
+                (claims["sub"],),
+            ).fetchone()
+            student_id = _wr._ensure_portal_student_row(connection, ws_row) if ws_row else None
+            student = (
+                connection.execute(
+                    "SELECT 1 FROM users WHERE id = ? AND role = 'student'",
+                    (student_id,),
+                ).fetchone()
+                if student_id is not None else None
+            )
+    if student is None:
+        return error_response("Student not found.", 404)
+
+    record, path, err = _persist("image", ("image", "file"))
+    if err:
+        return err
+
+    try:
+        from modules.image_emotion.predictor import predict as predict_visual
+
+        result = predict_visual(path)
+        quality_error = _baseline_face_quality_error(result)
+        if quality_error:
+            return error_response(
+                "Mood check-in could not verify an acceptable face: " + quality_error,
+                422,
+            )
+        probabilities = _normalized_emotion_probabilities(result.get("probabilities"))
+        if not probabilities:
+            return error_response(
+                "A reliable facial-expression estimate was unavailable. Please retry with a clearer photo.",
+                422,
+            )
+        try:
+            visual_reliability = float(result.get("visual_reliability", 0.0))
+        except (TypeError, ValueError):
+            visual_reliability = 0.0
+        if not math.isfinite(visual_reliability) or visual_reliability <= 0.0:
+            return error_response(
+                "The photo did not meet visual quality checks. Please retry with a clearer, well-lit photo.",
+                422,
+            )
+
+        label = result.get("emotion") or result.get("dominant_emotion")
+        if not isinstance(label, str) or not label.strip():
+            label = max(probabilities, key=probabilities.get)
+        baseline = portal_db.get_student_neutral_baseline(student_id)
+        comparison = _compare_to_neutral_baseline(result, baseline) if baseline else None
+        indicators = result.get("clinical_indicators")
+        indicators = indicators if isinstance(indicators, dict) else {}
+        masked_affect = indicators.get("masked_affect")
+        try:
+            masked_affect_flag = masked_affect is not None and float(masked_affect) >= 0.6
+        except (TypeError, ValueError):
+            masked_affect_flag = False
+        history_id = portal_db.record_mood_history(
+            student_id,
+            "login_checkin",
+            label,
+            probabilities,
+            comparison,
+            visual_reliability,
+            masked_affect_flag,
+        )
+        return jsonify({
+            "status": "success",
+            "mood_history_id": history_id,
+            "dominant_emotion": label,
+            "probabilities": probabilities,
+            "baseline_comparison": comparison,
+            "visual_reliability": visual_reliability,
+            "masked_affect_flag": bool(masked_affect_flag),
+            "disclaimer": inference.DIAGNOSTIC_DISCLAIMER,
+            "is_diagnosis": False,
+        }), 201
+    finally:
+        _finalize_retention(record)
+
+
 @app.route("/api/analyze", methods=["POST"])
 @_guard
 def analyze_multimodal():
@@ -2486,6 +2975,35 @@ def analyze_multimodal():
         request.files.get("media")
         and request.files["media"].filename
     )
+
+    user_id = None
+    student_id = None
+    baseline = None
+    if has_image:
+        raw_student_id = body.get("student_id") if request.is_json else request.form.get("student_id")
+        raw_user_id = body.get("user_id") if request.is_json else request.form.get("user_id")
+        if raw_student_id not in (None, ""):
+            try:
+                student_id = _portal_int(raw_student_id, "student_id")
+            except ValueError as exc:
+                return error_response(str(exc), 400)
+            with portal_db.get_connection() as connection:
+                student_exists = connection.execute(
+                    "SELECT 1 FROM users WHERE id = ? AND role = 'student'",
+                    (student_id,),
+                ).fetchone()
+            if not student_exists:
+                return error_response("Student not found.", 404)
+            baseline = portal_db.get_student_neutral_baseline(student_id)
+        elif raw_user_id not in (None, ""):
+            try:
+                user_id = _portal_int(raw_user_id, "user_id")
+            except ValueError as exc:
+                return error_response(str(exc), 400)
+            with portal_db.get_connection() as connection:
+                if not _portal_user_exists(connection, user_id, "user"):
+                    return error_response("User not found.", 404)
+            baseline = portal_db.get_neutral_baseline(user_id)
 
     if not (text or has_audio or has_image or has_video):
         return error_response(
@@ -2640,6 +3158,10 @@ def analyze_multimodal():
         if err:
             return err
 
+        # Identity matching is intentionally disabled by default because during
+        # testing many different pictures will be uploaded from the same account.
+        # Any future identity verification must be gated by
+        # image_emotion_config.IDENTITY_MATCH_ENABLED.
         res, _recs = inference.get_vision().analyze_image(path)
         res["annotated_face_b64_uri"] = _annotated_face_uri(path, res)
         g.annotated_face_b64_uri = res["annotated_face_b64_uri"]
@@ -2680,6 +3202,34 @@ def analyze_multimodal():
             au_result=_au_result if image_reliability > 0.0 else None,
             pose_features=res.get("pose") if image_reliability > 0.0 else None,
         )
+        if baseline:
+            comparison = _compare_to_neutral_baseline(res, baseline)
+            if comparison:
+                per["vision"]["baseline_comparison"] = comparison
+
+        if student_id is not None and image_reliability > 0.0:
+            observed_label = res.get("emotion") or res.get("dominant_emotion")
+            if not isinstance(observed_label, str) or not observed_label.strip():
+                observed_label = max(res.get("probabilities") or {}, key=(res.get("probabilities") or {}).get, default=None)
+            session_probabilities = _normalized_emotion_probabilities(res.get("probabilities"))
+            if observed_label:
+                indicators = per["vision"].get("clinical_indicators")
+                indicators = indicators if isinstance(indicators, dict) else {}
+                masked_affect = indicators.get("masked_affect")
+                try:
+                    masked_affect_flag = masked_affect is not None and float(masked_affect) >= 0.6
+                except (TypeError, ValueError):
+                    masked_affect_flag = False
+                if session_probabilities:
+                    per["vision"]["mood_history_id"] = portal_db.record_mood_history(
+                        student_id,
+                        "session",
+                        observed_label,
+                        session_probabilities,
+                        per["vision"].get("baseline_comparison"),
+                        image_reliability,
+                        masked_affect_flag,
+                    )
 
         modal["vision"] = to_common(res.get("probabilities"))
         reliabilities["vision"] = image_reliability
@@ -3111,24 +3661,35 @@ def analyze_multimodal():
     )
     clinical_report["diagnostics"] = _all_diagnostics
     clinical_report["agent_trace"] = _video_agent_trace
+    baseline_comparison = (
+        per.get("vision", {}).get("baseline_comparison")
+        if isinstance(per.get("vision"), dict)
+        else None
+    )
+    if baseline_comparison:
+        clinical_report["baseline_comparison"] = baseline_comparison
+
+    response_result = {
+        "fusion": fused,
+        "per_modality": per,
+        "assets": assets,
+        "warnings": warnings,
+        "diagnostics": _all_diagnostics,
+        "agent_trace": _video_agent_trace,
+        "safety_notice": (
+            inference.SAFETY_NOTICE
+            if fused.get("urgent")
+            else None
+        ),
+        "clinical_report": clinical_report,
+        "disclaimer": inference.DISAGREEMENT_NOTICE if False else inference.DIAGNOSTIC_DISCLAIMER,
+    }
+    if baseline_comparison:
+        response_result["baseline_comparison"] = baseline_comparison
 
     return jsonify({
         "status": "success",
-        "result": {
-            "fusion": fused,
-            "per_modality": per,
-            "assets": assets,
-            "warnings": warnings,
-            "diagnostics": _all_diagnostics,
-            "agent_trace": _video_agent_trace,
-            "safety_notice": (
-                inference.SAFETY_NOTICE
-                if fused.get("urgent")
-                else None
-            ),
-            "clinical_report": clinical_report,
-            "disclaimer": inference.DISAGREEMENT_NOTICE if False else inference.DIAGNOSTIC_DISCLAIMER,
-        }
+        "result": response_result
     })
 
 def _portal_user_exists(connection, user_id, role=None):
@@ -3834,17 +4395,23 @@ def _save_clinical_report(body):
                 """,
                 (student_id,),
             ).fetchall()
+            recipient_ids = {row["counsellor_id"] for row in counsellors}
+            base_counsellor_id = portal_db.get_default_counsellor_id(connection)
+            if base_counsellor_id is not None:
+                recipient_ids.add(base_counsellor_id)
+            report_json_text = _json.dumps(report, ensure_ascii=False)
             connection.executemany(
                 """
-                INSERT INTO notifications (recipient_id, severity, message)
-                VALUES (?, 'high', ?)
+                INSERT INTO notifications (recipient_id, severity, message, report_json)
+                VALUES (?, 'high', ?, ?)
                 """,
                 [
                     (
-                        row["counsellor_id"],
+                        recipient_id,
                         f"Student {student_id} has a clinical-indicator report at risk level {risk_level}.",
+                        report_json_text,
                     )
-                    for row in counsellors
+                    for recipient_id in recipient_ids
                 ],
             )
     portal_db.record_telemetry(

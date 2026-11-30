@@ -12,6 +12,8 @@ import os
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from ..fusion.calibration import bounded_temperature
+
 # ══════════════════════════════════════════════════════════════════════════════
 # SINGLE SOURCE OF TRUTH — emotion labels (unchanged from v4)
 # ══════════════════════════════════════════════════════════════════════════════
@@ -128,8 +130,8 @@ _face_model_candidates.extend(
 FACE_MODEL_CANDIDATE_DIRS = [path for path in _face_model_candidates if path]
 FACE_LABEL_ORDER_OVERRIDE = os.environ.get("MINDCARE_FACE_LABEL_ORDER")
 USE_TTA_FLIP = os.environ.get("MINDCARE_USE_TTA", "1") == "1"
-EMOTION_TEMPERATURE = float(os.environ.get("MINDCARE_EMOTION_TEMP", "1.0"))
-MIN_PREDICTION_CONFIDENCE = float(os.environ.get("MINDCARE_CONF_FLOOR", "0.22"))
+EMOTION_TEMPERATURE = bounded_temperature(os.environ.get("MINDCARE_EMOTION_TEMP", "1.0"))
+MIN_PREDICTION_CONFIDENCE = float(os.environ.get("MINDCARE_CONF_FLOOR", "0.16"))
 AMBIGUITY_MARGIN_THRESHOLD = float(os.environ.get("MINDCARE_AMBIGUITY_MARGIN", "0.10"))
 LOW_CONFIDENCE_THRESHOLD = float(os.environ.get("MINDCARE_LOW_CONFIDENCE", "0.45"))
 
@@ -156,6 +158,15 @@ VIDEO_SAMPLE_FPS = float(os.environ.get("MINDCARE_VIDEO_SAMPLE_FPS", "4.0"))
 SUPPORTED_IMAGE_FORMATS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 SUPPORTED_VIDEO_FORMATS = {".mp4", ".mov", ".avi", ".mkv", ".webm"}
 MAX_IMAGE_SIZE_BYTES = int(os.environ.get("MINDCARE_MAX_IMAGE_BYTES", str(10 * 1024 * 1024)))
+
+# Identity matching is intentionally disabled by default because during testing
+# many different pictures will be uploaded from the same account.
+IDENTITY_MATCH_ENABLED = os.environ.get(
+    "IDENTITY_MATCH_ENABLED", "false"
+).strip().lower() in {"1", "true", "yes", "on"}
+NEUTRAL_BASELINE_MIN_CONFIDENCE = float(
+    os.environ.get("NEUTRAL_BASELINE_MIN_CONFIDENCE", "0.22")
+)
 
 DIAGNOSTIC_DISCLAIMER = (
     "This module reports AI-OBSERVED FACIAL EXPRESSIONS, ACTION UNITS (AUs), and BODY KINEMATICS "

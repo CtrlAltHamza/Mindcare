@@ -620,6 +620,7 @@ export function AnalysisView({
 
       const formData = new FormData();
       formData.append('patient_id', patient.id);
+      if (patient.numericId) formData.append('student_id', String(patient.numericId));
       formData.append('text', textInput);
       formData.append('transcript', transcriptInput);
       formData.append('language_hint', patient.languagePref);

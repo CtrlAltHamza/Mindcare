@@ -2379,6 +2379,11 @@ def analyze_audio_path(path: str, asset_id: Optional[str] = None, asr: bool = Tr
     }
     result["prosody_normalized"] = prosody_norm
     result["emotion_fusion"] = semantic
+    try:
+        from modules.audio_emotion.prosody import extract_temporal_prosody
+        result["prosody_temporal"] = extract_temporal_prosody(wave, sr)        # None for clips < 12 s
+    except Exception as exc:
+        logger.info("Temporal prosody skipped: %s", exc)
     # Pause values: the fixed-dB estimate collapses to ~0 when a steady background bed is present, so the RETURNED dicts and
     # the indicator scoring use the noise-floor-adaptive values (the fixed value is kept as *_fixed_db). The fusion-network
     # input vector was built from `feats` earlier and is deliberately untouched (its training definition must not change).

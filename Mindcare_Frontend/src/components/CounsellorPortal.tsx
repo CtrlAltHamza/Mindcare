@@ -46,6 +46,20 @@ interface CounsellorPortalProps {
   onInspectPatientReport: (patientId: string, screeningId?: string) => void;
 }
 
+interface MoodHistoryEntry {
+  id: number;
+  recorded_at: string;
+  source: 'login_checkin' | 'session';
+  dominant_emotion: string;
+  probabilities: Record<string, number>;
+  baseline_delta: {
+    summary?: string;
+    probability_deltas?: Record<string, number>;
+  } | null;
+  visual_reliability: number;
+  masked_affect_flag: boolean;
+}
+
 export function CounsellorPortal({
   counsellor,
   authToken,
@@ -58,6 +72,9 @@ export function CounsellorPortal({
   const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
+  const [moodHistory, setMoodHistory] = useState<MoodHistoryEntry[]>([]);
+  const [moodHistorySummary, setMoodHistorySummary] = useState<string | null>(null);
+  const [moodHistoryError, setMoodHistoryError] = useState<string | null>(null);
 
   // Assign Therapy Plan state
   const [planTitle, setPlanTitle] = useState('');
@@ -95,6 +112,37 @@ export function CounsellorPortal({
         loadedCaseload = data.caseload || [];
         if (Array.isArray(data.appointments)) {
           setPortalAppointments(data.appointments);
+        }
+      }
+
+      // Flask may answer 200 without a `caseload` (e.g. the base portal bootstrap).
+      // Retry the same-origin Express routes, which own the workspace caseload shape.
+      if (loadedCaseload.length === 0) {
+        try {
+          const localRes = await fetch('/api/v1/portal/bootstrap', { headers });
+          if (localRes.ok) {
+            const localData = await localRes.json();
+            if (Array.isArray(localData.caseload)) {
+              loadedCaseload = localData.caseload;
+              if (Array.isArray(localData.appointments)) {
+                setPortalAppointments(localData.appointments);
+              }
+            }
+          }
+          if (loadedCaseload.length === 0) {
+            const localCaseloadRes = await fetch(
+              `/api/counsellor/${counsellor.id}/caseload`,
+              { headers }
+            );
+            if (localCaseloadRes.ok) {
+              const localCaseloadData = await localCaseloadRes.json();
+              if (Array.isArray(localCaseloadData.caseload)) {
+                loadedCaseload = localCaseloadData.caseload;
+              }
+            }
+          }
+        } catch {
+          // Keep whatever was loaded (possibly empty) — render an empty-state below.
         }
       }
 
@@ -158,6 +206,39 @@ export function CounsellorPortal({
     filteredCaseload[0] ||
     caseload[0] ||
     null;
+
+  const selectedStudentId = selected?.patient.numericId
+    || (selected?.patient.id && /^\d+$/.test(selected.patient.id) ? Number(selected.patient.id) : null);
+
+  useEffect(() => {
+    let active = true;
+    if (!selectedStudentId || !authToken) {
+      setMoodHistory([]);
+      setMoodHistorySummary(null);
+      setMoodHistoryError(null);
+      return () => { active = false; };
+    }
+
+    setMoodHistoryError(null);
+    fetchFlask(`/api/v1/portal/students/${selectedStudentId}/mood-history`, {
+      headers: buildHeaders(false),
+    }, { fallbackOnNotFound: true })
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || 'Mood history is unavailable.');
+        if (!active) return;
+        setMoodHistory(Array.isArray(data.mood_history) ? data.mood_history : []);
+        setMoodHistorySummary(data.baseline_shift_summary || null);
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        setMoodHistory([]);
+        setMoodHistorySummary(null);
+        setMoodHistoryError(error instanceof Error ? error.message : 'Mood history is unavailable.');
+      });
+
+    return () => { active = false; };
+  }, [authToken, buildHeaders, selectedStudentId]);
 
   const handleAlertAction = async (alertId: string, status: 'acknowledged' | 'resolved') => {
     const res = await fetch(`/api/alerts/${alertId}`, {
@@ -230,6 +311,14 @@ export function CounsellorPortal({
     return (
       <div className="bg-[#101B17]/92 backdrop-blur-md border border-[#1F322A] rounded-2xl p-8 text-sm text-[#A5BBB0]">
         Loading counsellor risk queue...
+      </div>
+    );
+  }
+
+  if (!loading && caseload.length === 0) {
+    return (
+      <div className="bg-[#101B17]/92 backdrop-blur-md border border-[#1F322A] rounded-2xl p-8 text-sm text-[#A5BBB0]">
+        No students are assigned to you yet. Once a student is linked, their full screening reports, timestamps, and risk status will appear here.
       </div>
     );
   }
@@ -502,6 +591,69 @@ export function CounsellorPortal({
                   assessments={selected.assessmentHistory}
                   screenings={selected.screeningHistory}
                 />
+                <div className="mt-4 border-t border-[#1F322A] pt-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-[#C5D5CD]">Visual check-in history</p>
+                    <span className="text-[10px] text-[#839A8F]">Descriptive behavioral indicators · not diagnostic</span>
+                  </div>
+                  {moodHistoryError ? (
+                    <p className="mt-3 text-xs text-amber-200">{moodHistoryError}</p>
+                  ) : moodHistory.length === 0 ? (
+                    <p className="mt-3 text-xs text-[#839A8F]">No quality-checked visual check-ins are available for this student.</p>
+                  ) : (
+                    <>
+                      <div className="mt-3 overflow-hidden rounded-lg border border-[#22372E] bg-[#09110E]/70 p-2">
+                        <svg viewBox="0 0 600 130" role="img" aria-label="Neutral-expression probability across visual check-ins" className="h-32 w-full">
+                          <line x1="20" y1="108" x2="580" y2="108" stroke="#385448" strokeWidth="1" />
+                          <text x="20" y="12" fill="#839A8F" fontSize="10">Neutral probability</text>
+                          {(() => {
+                            const points = moodHistory.map((entry, index) => {
+                              const x = moodHistory.length === 1 ? 300 : 24 + index * (552 / (moodHistory.length - 1));
+                              const probability = Math.max(0, Math.min(1, Number(entry.probabilities.neutral || 0)));
+                              return { x, y: 102 - probability * 78, entry, probability };
+                            });
+                            return (
+                              <>
+                                <polyline
+                                  fill="none"
+                                  stroke="#34D399"
+                                  strokeWidth="2"
+                                  points={points.map((point) => `${point.x},${point.y}`).join(' ')}
+                                />
+                                {points.map(({ x, y, entry, probability }) => (
+                                  <circle
+                                    key={entry.id}
+                                    cx={x}
+                                    cy={y}
+                                    r="4"
+                                    fill={entry.masked_affect_flag ? '#FB7185' : '#34D399'}
+                                  >
+                                    <title>{`${new Date(entry.recorded_at).toLocaleString()}: ${entry.dominant_emotion}, neutral ${Math.round(probability * 100)}%`}</title>
+                                  </circle>
+                                ))}
+                              </>
+                            );
+                          })()}
+                        </svg>
+                      </div>
+                      {moodHistorySummary && (
+                        <p className="mt-3 text-xs text-[#C5D5CD]">
+                          <span className="font-semibold text-emerald-200">Baseline shift:</span> {moodHistorySummary}
+                        </p>
+                      )}
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        {moodHistory.slice(-5).map((entry) => (
+                          <div key={entry.id} className="rounded-lg border border-[#22372E] bg-[#101B17] px-2.5 py-2 text-[10px] text-[#A5BBB0]">
+                            <span className="font-medium capitalize text-[#E6EFEA]">{entry.dominant_emotion}</span>
+                            <span> · {entry.source === 'login_checkin' ? 'login check-in' : 'session'}</span>
+                            <span> · visual quality {Math.round(entry.visual_reliability * 100)}%</span>
+                            {entry.masked_affect_flag && <span className="ml-1 font-semibold text-rose-300">· divergence flag</span>}
+                          </div>
+                        ))}
+                      </div>
+                    </>
+                  )}
+                </div>
               </div>
             </div>
 

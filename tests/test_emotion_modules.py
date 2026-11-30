@@ -17,6 +17,7 @@ import sys
 import traceback
 
 import numpy as np
+import pytest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "backend")))
 
@@ -77,8 +78,50 @@ def test_image_pipeline_with_fake_detector_and_classifier(monkeypatch):
                        for _ in crops],
     )
     out = P._predict_from_bgr(img)
-    assert out["face_detected"] and out["emotion"] == "happy" and out["confidence"] == 0.9, out
+    expected = P.calibrate_probabilities(probs)
+    assert out["face_detected"] and out["emotion"] == "happy", out
+    assert out["confidence"] == pytest.approx(round(expected["happy"], 4))
+    assert out["probabilities"] == pytest.approx(expected)
     assert set(out["probabilities"]) == set(EMOTION_LABELS)
+
+
+def test_tracked_frame_moves_unsupported_anger_to_neutral(monkeypatch):
+    import modules.image_emotion.model as M
+    import modules.image_emotion.predictor as P
+    from modules.image_emotion.config import EMOTION_LABELS
+    from modules.image_emotion.detector import FaceBox
+
+    box = FaceBox(80, 80, 140, 140, 0.9)
+    probs = {label: (0.9 if label == "anger" else 0.02 if label == "neutral" else 0.08 / 5)
+             for label in EMOTION_LABELS}
+
+    class FakeDetector:
+        def detect(self, image):
+            return [box]
+
+    class FakeTracker:
+        def update(self, boxes, timestamp):
+            return {1: box}
+
+    monkeypatch.setattr(P, "_get_detector", lambda: FakeDetector())
+    monkeypatch.setattr(M, "classify_faces_batch", lambda crops: [
+        {"emotion": "anger", "confidence": 0.9, "probabilities": probs, "top3": []}
+        for _ in crops
+    ])
+    monkeypatch.setattr(P, "_pose_for", lambda image, face_box: {})
+    monkeypatch.setattr(P, "_au_for", lambda image, face_box: {
+        "available": True,
+        "calibrated": True,
+        "aus": {"AU04": 0.0, "AU05": 0.0, "AU07": 0.0, "AU23": 0.0},
+    })
+    monkeypatch.setattr(P, "_apply_au_reliability", lambda au_data, face_box, pose_data: au_data)
+    monkeypatch.setattr(P, "_refine_surprise_vs_sad", lambda probabilities, au_data: probabilities)
+    monkeypatch.setattr(P, "_resolve_au_ambiguity", lambda probabilities, au_data: probabilities)
+
+    frame = np.random.RandomState(0).randint(60, 200, (300, 300, 3)).astype(np.uint8)
+    result = P.predict_frame(frame, tracker=FakeTracker())
+
+    assert result["probabilities"]["neutral"] > result["probabilities"]["anger"]
 
 
 def test_image_low_emotion_confidence_keeps_landmark_indicators(monkeypatch):
@@ -279,6 +322,50 @@ def test_silent_clip_is_reported_skipped_never_fake_neutral():
         "vocal_monotony", "psychomotor_speech_retardation", "vocal_strain_arousal",
         "articulatory_rigidity", "psychomotor_retardation", "evidence",
     }
+
+
+def test_noise_only_audio_fails_voiced_speech_quality_gate():
+    from modules.audio_emotion.preprocessing import assess_quality
+
+    noise = np.random.default_rng(42).normal(0.0, 0.08, 3 * 16000).astype(np.float32)
+    quality = assess_quality(noise)
+
+    assert not quality.is_acceptable
+    assert "voiced speech" in quality.quality_label
+    assert quality.voiced_speech_sec < 0.25
+
+
+def test_low_confidence_asr_text_is_excluded_from_emotion_fusion(monkeypatch):
+    import modules.audio_emotion.urdu as U
+
+    class FakeAsr:
+        def transcribe(self, waveform, sr):
+            return {
+                "available": True,
+                "text": "منفی جذباتی متن",
+                "asr_confidence": 0.2,
+                "low_confidence": True,
+            }
+
+    fusion_text = {}
+    monkeypatch.setattr(U, "get_asr", lambda: FakeAsr())
+    monkeypatch.setattr(U, "extract_prosody", lambda *args, **kwargs: (None, {}, "fake"))
+    monkeypatch.setattr(
+        U,
+        "fuse_emotion",
+        lambda probabilities, text, **kwargs: fusion_text.setdefault("text", text) or {},
+    )
+
+    result = U.enrich_audio_result(
+        np.ones(16000, dtype=np.float32),
+        16000,
+        existing={"probabilities": {"neutral": 0.7, "happy": 0.3}},
+    )
+
+    assert result["captured_text"] == "منفی جذباتی متن"
+    assert result["semantic_text"] == ""
+    assert result["semantic_fusion_excluded"] is True
+    assert fusion_text["text"] == ""
 
 
 def test_audio_clinical_indicators_use_existing_features():

@@ -5,10 +5,9 @@ WHAT WAS WRONG (why Urdu microphone clips "did not work")
 ----------------------------------------------------------
 1. Browser recordings are webm/opus (MediaRecorder). '.webm' was not in SUPPORTED_AUDIO_FORMATS and neither
    soundfile nor librosa.load(BytesIO) can decode opus -> instant rejection. Now: soundfile first, then ffmpeg.
-2. The quality gate (RMS < 0.01 => "poor") rejected ordinary quiet laptop mics. predict_bytes() then read
-   res.get("dominant_emotion", "neutral") from the 'skipped' dict and returned status "success" + "neutral" with
-   0 confidence — a fabricated answer. Now: loudness is normalised first, the gate only rejects near-silence, and a
-   skipped clip is reported as skipped.
+2. The former RMS-only gate rejected ordinary quiet laptop mics and let noise-only clips reach the model. The current
+   gate checks voiced-speech duration/fraction and an SNR estimate on the raw signal; accepted quiet clips are still
+   normalized, while silent/noisy clips are reported as skipped rather than fabricated neutral predictions.
 3. No band-limiting / denoising: HVAC hum and handling noise dominate the low band of a phone/laptop mic.
 4. The neural path consumes the RAW WAVEFORM (wav2vec2/XLS-R), not MFCCs. MFCC settings below are used for the
    fixed-shape feature check, debugging and any MFCC-based model, NOT by the wav2vec2 path.
@@ -34,7 +33,8 @@ import soundfile as sf
 from .config import (
     BANDPASS_ENABLED, BANDPASS_HIGH_HZ, BANDPASS_LOW_HZ, DENOISE_ENABLED, FIXED_FEATURE_SECONDS, FMAX, FMIN,
     HOP_LENGTH, LOW_ENERGY_RMS_THRESHOLD, MAX_AUDIO_DURATION_SEC, MAX_AUDIO_SIZE_BYTES, MAX_CLIPPING_RATIO,
-    MAX_NORMALIZE_GAIN_DB, MIN_AUDIO_DURATION_SEC, N_FFT, N_MFCC, NORMALIZE_ENABLED, SUPPORTED_AUDIO_FORMATS,
+    MAX_NORMALIZE_GAIN_DB, MIN_AUDIO_DURATION_SEC, MIN_AUDIO_SNR_DB, MIN_VOICED_SPEECH_RATIO,
+    MIN_VOICED_SPEECH_SEC, N_FFT, N_MFCC, NORMALIZE_ENABLED, SUPPORTED_AUDIO_FORMATS,
     TARGET_RMS_DBFS, TARGET_SAMPLE_RATE, WARN_CLIPPING_RATIO, WIN_LENGTH,
 )
 
@@ -51,6 +51,9 @@ class AudioQualityReport:
     clipping_ratio: float
     quality_label: str
     is_acceptable: bool
+    voiced_speech_sec: float = 0.0
+    voiced_speech_ratio: float = 0.0
+    snr_db: float = 0.0
 
 
 @dataclass
@@ -136,18 +139,61 @@ def load_audio_from_path(path: str) -> Tuple[np.ndarray, int, float]:
 
 # ── quality / cleaning ────────────────────────────────────────────────────────
 def assess_quality(waveform: np.ndarray) -> AudioQualityReport:
-    """Rejects only empty / near-silent / heavily clipped clips. Judged on the RAW signal."""
+    """Reject clips without enough speech-like voiced frames or with an inadequate estimated SNR."""
     if waveform.size == 0:
         return AudioQualityReport(0.0, 0.0, "poor (empty)", False)
-    rms = float(np.sqrt(np.mean(waveform.astype(np.float64) ** 2)))
-    clip = float(np.mean(np.abs(waveform) >= 0.99))
+    y = np.nan_to_num(np.asarray(waveform, dtype=np.float32).reshape(-1))
+    rms = float(np.sqrt(np.mean(y.astype(np.float64) ** 2)))
+    clip = float(np.mean(np.abs(y) >= 0.99))
     if clip > MAX_CLIPPING_RATIO:
         return AudioQualityReport(rms, clip, "poor (severe clipping)", False)
     if rms < LOW_ENERGY_RMS_THRESHOLD:
         return AudioQualityReport(rms, clip, "poor (near silence)", False)
+
+    frame_length = max(1, int(0.025 * TARGET_SAMPLE_RATE))
+    hop_length = max(1, int(0.010 * TARGET_SAMPLE_RATE))
+    if y.size < frame_length:
+        frames = y.reshape(1, -1)
+    else:
+        frames = np.lib.stride_tricks.sliding_window_view(y, frame_length)[::hop_length]
+    frame_rms = np.sqrt(np.mean(frames.astype(np.float64) ** 2, axis=1))
+    rms_threshold = max(LOW_ENERGY_RMS_THRESHOLD, float(np.percentile(frame_rms, 90)) * 0.10)
+    if frames.shape[1] > 1:
+        crossings = np.mean(np.diff(np.signbit(frames), axis=1), axis=1)
+    else:
+        crossings = np.ones(len(frames), dtype=np.float64)
+    spectrum = np.abs(np.fft.rfft(frames * np.hanning(frames.shape[1]), n=512, axis=1)) ** 2
+    flatness = np.exp(np.mean(np.log(spectrum + 1e-12), axis=1)) / (
+        np.mean(spectrum, axis=1) + 1e-12
+    )
+    speech_like = (
+        (frame_rms >= rms_threshold)
+        & (crossings <= 0.35)
+        & (flatness <= 0.70)
+    )
+    voiced_speech_sec = float(np.count_nonzero(speech_like) * hop_length / TARGET_SAMPLE_RATE)
+    voiced_speech_ratio = float(np.mean(speech_like))
+    noise_floor = max(float(np.percentile(frame_rms, 10)), 1e-8)
+    signal_level = max(float(np.percentile(frame_rms, 90)), 1e-8)
+    snr_db = float(20.0 * np.log10(signal_level / noise_floor))
+    if voiced_speech_sec < MIN_VOICED_SPEECH_SEC or voiced_speech_ratio < MIN_VOICED_SPEECH_RATIO:
+        return AudioQualityReport(
+            rms, clip, "poor (insufficient voiced speech)", False,
+            voiced_speech_sec, voiced_speech_ratio, snr_db,
+        )
+    if snr_db < MIN_AUDIO_SNR_DB:
+        return AudioQualityReport(
+            rms, clip, "poor (low signal-to-noise ratio)", False,
+            voiced_speech_sec, voiced_speech_ratio, snr_db,
+        )
     if clip > WARN_CLIPPING_RATIO:
-        return AudioQualityReport(rms, clip, "fair (some clipping)", True)
-    return AudioQualityReport(rms, clip, "fair (quiet mic — normalised)" if rms < 0.01 else "good", True)
+        return AudioQualityReport(
+            rms, clip, "fair (some clipping)", True, voiced_speech_sec, voiced_speech_ratio, snr_db
+        )
+    return AudioQualityReport(
+        rms, clip, "fair (quiet mic — normalised)" if rms < 0.01 else "good",
+        True, voiced_speech_sec, voiced_speech_ratio, snr_db,
+    )
 
 
 def _bandpass(y: np.ndarray, sr: int) -> np.ndarray:
@@ -269,6 +315,9 @@ def describe_audio(wave16k: np.ndarray, meta: dict, prep: PreparedAudio) -> dict
             "model_sample_rate": TARGET_SAMPLE_RATE, "model_channels": 1,
             "raw_rms_dbfs": round(db(prep.raw), 1), "proc_rms_dbfs": round(db(prep.proc), 1),
             "quality": prep.quality.quality_label, "steps": prep.steps,
+            "voiced_speech_sec": round(prep.quality.voiced_speech_sec, 3),
+            "voiced_speech_ratio": round(prep.quality.voiced_speech_ratio, 4),
+            "snr_db": round(prep.quality.snr_db, 2),
             "mfcc_shape": tuple(mfcc.shape), "mfcc_config": dict(n_mfcc=N_MFCC, n_fft=N_FFT, hop=HOP_LENGTH,
                                                                   win=WIN_LENGTH, fmin=FMIN, fmax=FMAX)}
     print("=" * 78 + "\nAUDIO DEBUG — input\n" + "=" * 78)

@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { KeyRound, Lock, ShieldCheck, Stethoscope, UserCheck } from 'lucide-react';
 import type { AuthSession, UserProfile } from '../types/mindcare';
-import { fetchFlask } from '../utils/apiConfig';
 
 interface RoleGateProps {
   initialMode?: 'landing' | 'counsellor_login';
@@ -31,16 +30,20 @@ export function RoleGate({
     const body = studentMode === 'login'
       ? { email: studentEmail, password: studentPassword }
       : { email: studentEmail, password: studentPassword, enrollmentKey };
+    const expressAuthOrigin =
+      typeof window !== 'undefined' && window.location.port === '3000'
+        ? ''
+        : 'http://localhost:3000';
+    const endpoint =
+      studentMode === 'login'
+        ? `${expressAuthOrigin}/api/v1/auth/student-login`
+        : `${expressAuthOrigin}/api/v1/auth/student-enroll`;
     try {
-      const response = await fetchFlask(
-        `/api/v1/auth/student-${studentMode}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-        },
-        { fallbackOnNotFound: true }
-      );
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Could not verify student account.');
       const profile = result.patient as UserProfile;
@@ -276,60 +279,30 @@ export function CounsellorLogin({ notice, embedded = false, onBack, onAuthentica
     });
 
     try {
-      let res: Response | null = null;
-      try {
-        res = await fetchFlask('/api/v1/auth/counsellor-login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: bodyPayload,
-        });
-      } catch {
-        res = null;
-      }
-
-      if (res && res.ok) {
-        const data = await res.json();
-        const c = data.counsellor || {};
-        onAuthenticated({
-          role: 'counsellor',
-          token: data.token || data.access_token || 'local-session',
-          userId: c.id || 'counsellor-ayesha',
-          name: c.name || 'Dr. Ayesha Tariq',
-          email: c.email || identifier.trim(),
-          staffId: c.staffId || 'STF-101',
-          specialization: c.specialization || 'CBT & Clinical Screening',
-          offlineFallback: false,
-        });
+      const response = await fetch('/api/v1/auth/counsellor-login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: bodyPayload,
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        setErrorMsg(data.error || 'Authentication failed. Check your staff email and passcode.');
         return;
       }
 
-      if (res) {
-        const errData = await res.json().catch(() => ({}));
-        setErrorMsg(errData.error || 'Authentication failed. Check your staff email and passcode.');
-        return;
-      }
-
-      // Pure offline browser fallback if both Flask and local Express are temporarily unreachable
-      if (
-        (identifier.trim().toLowerCase() === 'counsellor@mindcare.edu.pk' ||
-          identifier.trim().toLowerCase() === 'ayesha.tariq@mindcare.edu.pk' ||
-          identifier.trim().toLowerCase() === 'stf-101') &&
-        password.length >= 6
-      ) {
-        onAuthenticated({
-          role: 'counsellor',
-          token: null,
-          userId: 'counsellor-ayesha',
-          name: 'Dr. Ayesha Tariq',
-          email: 'counsellor@mindcare.edu.pk',
-          staffId: 'STF-101',
-          specialization: 'CBT, Academic Burnout & Bilingual Screening',
-          offlineFallback: true,
-        });
-        return;
-      }
-
-      setErrorMsg('Unable to reach authentication server.');
+      const c = data.counsellor || {};
+      onAuthenticated({
+        role: 'counsellor',
+        token: data.token || data.access_token,
+        userId: c.id,
+        name: c.name,
+        email: c.email || identifier.trim(),
+        staffId: c.staffId,
+        specialization: c.specialization,
+        offlineFallback: false,
+      });
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : 'Unable to reach the local sign-in server.');
     } finally {
       setLoading(false);
     }

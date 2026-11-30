@@ -60,6 +60,25 @@ export function MyAppointmentsView({
         const data = await res.json();
         if (Array.isArray(data.appointments)) {
           setAppointments(data.appointments);
+        } else {
+          // Flask's base portal bootstrap has no appointments/counsellors; retry
+          // the same-origin Express route which owns the student workspace shape.
+          try {
+            const localRes = await fetch(`/api/v1/portal/bootstrap?${query}`);
+            if (localRes.ok) {
+              const localData = await localRes.json();
+              if (Array.isArray(localData.appointments)) setAppointments(localData.appointments);
+              if (Array.isArray(localData.counsellors) && localData.counsellors.length > 0) {
+                setBootstrapCounsellors(localData.counsellors);
+              }
+              if (localData.assignedCounsellor) {
+                setLinkedCounsellor(localData.assignedCounsellor);
+                setSelectedCounsellorId((prev) => prev || localData.assignedCounsellor.id);
+              }
+            }
+          } catch {
+            // Keep workspace-provided props as the fallback.
+          }
         }
         if (Array.isArray(data.counsellors) && data.counsellors.length > 0) {
           setBootstrapCounsellors(data.counsellors);

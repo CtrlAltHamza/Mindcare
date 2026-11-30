@@ -14,7 +14,9 @@ import type {
   WellnessTrackLog,
 } from '../src/types/mindcare.ts';
 
-const DB_PATH = path.resolve(process.cwd(), 'mindcare.db');
+const DB_PATH = process.env.MINDCARE_DB_PATH
+  ? path.resolve(process.env.MINDCARE_DB_PATH)
+  : path.resolve(process.cwd(), 'mindcare.db');
 
 export const db = new Database(DB_PATH);
 db.pragma('journal_mode = WAL');
@@ -182,6 +184,11 @@ export function initDatabase(): void {
   }
   try {
     db.exec(`ALTER TABLE screenings ADD COLUMN report_id TEXT;`);
+  } catch {
+    // Column already exists
+  }
+  try {
+    db.exec(`ALTER TABLE screenings ADD COLUMN report_json TEXT;`);
   } catch {
     // Column already exists
   }
@@ -682,6 +689,17 @@ export function mapScreeningRow(row: any): ScreeningRecord {
   const sortedStates = Object.entries(fusedDistribution).sort((a, b) => b[1] - a[1]);
   const fusedState = sortedStates[0]?.[0] || 'neutral';
   const urgent = Boolean(row.crisis_flagged) || Number(row.risk_level) >= 7;
+  let report: any = null;
+  if (row.report_json) {
+    try {
+      report = JSON.parse(row.report_json);
+    } catch {
+      report = null;
+    }
+  }
+  const observationReport =
+    report?.observation_report ?? report?.observationReport ?? null;
+  const printableReport = report?.printable_report ?? report?.printableReport ?? null;
 
   return {
     id: row.id,
@@ -712,6 +730,8 @@ export function mapScreeningRow(row: any): ScreeningRecord {
     crisisMatches: JSON.parse(row.crisis_matches_json || '[]'),
     feedbackSummary: row.feedback_summary,
     clinicalReview: row.clinical_review_notes_json ? JSON.parse(row.clinical_review_notes_json) : null,
+    observationReport,
+    printableReport,
     createdAt: row.created_at,
   };
 }

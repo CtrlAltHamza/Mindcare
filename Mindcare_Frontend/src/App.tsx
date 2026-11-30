@@ -26,7 +26,9 @@ import { AnalysisView } from './components/AnalysisView';
 import { AppointmentsAndSupportWorkspace } from './components/AppointmentsAndSupportWorkspace';
 import type { CareSectionFocus } from './components/CareAndMedications';
 import { ClinicalDashboard } from './components/ClinicalDashboard';
+import { CounsellorPortal } from './components/CounsellorPortal';
 import { CrisisSupportModal } from './components/CrisisSupportModal';
+import { MoodCheckinPrompt } from './components/MoodCheckinPrompt';
 import { PageSidebar, type SidebarItem } from './components/PageSidebar';
 import { RoleGate } from './components/RoleGate';
 import { SanctuaryWorkspace } from './components/SanctuaryWorkspace';
@@ -54,6 +56,14 @@ function readInitialPath(): string {
   return window.location.pathname || '/';
 }
 
+function sectionForPath(path: string): MainSectionId {
+  if (path.startsWith('/counsellor')) return 'support';
+  const section = path.split('/')[1];
+  return section === 'report' || section === 'sanctuary' || section === 'support' || section === 'checkin'
+    ? section
+    : 'checkin';
+}
+
 const DEFAULT_STUDENT_SESSION: AuthSession = {
   role: 'patient',
   token: null,
@@ -67,9 +77,10 @@ export default function App() {
   const [routePath, setRoutePath] = useState<string>(readInitialPath);
   const [authSession, setAuthSession] = useState<AuthSession>(DEFAULT_STUDENT_SESSION);
   const [roleModalOpen, setRoleModalOpen] = useState(true);
+  const [moodCheckinOpen, setMoodCheckinOpen] = useState(false);
 
   // 4 Primary Sections + Dedicated Left Sidebar Sub-Tabs
-  const [activeSection, setActiveSection] = useState<MainSectionId>('checkin');
+  const [activeSection, setActiveSection] = useState<MainSectionId>(() => sectionForPath(readInitialPath()));
   const [checkInSubTab, setCheckInSubTab] = useState<CheckInSubTab>('full');
   const [reportSubTab, setReportSubTab] = useState<ReportSubTab>('executive');
   const [sanctuarySubTab, setSanctuarySubTab] = useState<SanctuarySubTab>('pose_exercises');
@@ -101,6 +112,7 @@ export default function App() {
   const [crisisAutoTriggered, setCrisisAutoTriggered] = useState(false);
   const [crisisMatchedMarkers, setCrisisMatchedMarkers] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null);
 
   const navigatePath = useCallback((nextPath: string) => {
     setRoutePath(nextPath);
@@ -121,12 +133,21 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
+  useEffect(() => {
+    setActiveSection(sectionForPath(routePath));
+    if (routePath.startsWith('/counsellor')) {
+      setSupportSubTab('counsellor_portal');
+    }
+  }, [routePath]);
+
   const loadBootstrap = useCallback(async () => {
-    const res = await fetch('/api/bootstrap', {
-      headers: authSession.token ? { Authorization: `Bearer ${authSession.token}` } : {},
-    });
-    const data = await res.json();
-    if (res.ok) {
+    if (!authSession.token) return;
+    try {
+      const res = await fetch('/api/bootstrap', {
+        headers: { Authorization: `Bearer ${authSession.token}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not load the local workspace.');
       setPatients(data.patients || []);
       setCounsellors(data.counsellors || []);
       if (data.patients?.length && !data.patients.some((p: UserProfile) => p.id === activePatientId)) {
@@ -135,38 +156,47 @@ export default function App() {
       if (data.counsellors?.length && !data.counsellors.some((c: UserProfile) => c.id === activeCounsellorId)) {
         setActiveCounsellorId(data.counsellors[0].id);
       }
+    } catch (error) {
+      setWorkspaceError(error instanceof Error ? error.message : 'Could not load the local workspace.');
     }
   }, [activeCounsellorId, activePatientId, authSession.token]);
 
   const loadPatientWorkspace = useCallback(async (pid: string) => {
-    if (!pid) return;
+    if (!pid || !authSession.token) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
+    setWorkspaceError(null);
     try {
       const res = await fetch(`/api/patient/${pid}/workspace`, {
-        headers: authSession.token ? { Authorization: `Bearer ${authSession.token}` } : {},
+        headers: { Authorization: `Bearer ${authSession.token}` },
       });
-      const data = await res.json();
-      if (res.ok) {
-        setPatient(data.patient);
-        setAssignedCounsellor(data.assignedCounsellor);
-        setScreenings(data.screenings || []);
-        const selected = data.screenings?.find(
-          (record: ScreeningRecord) =>
-            (record.reportId ?? record.id) === selectedScreeningIdRef.current
-        );
-        const firstKey = selected
-          ? (selected.reportId ?? selected.id)
-          : data.screenings?.[0]
-            ? (data.screenings[0].reportId ?? data.screenings[0].id)
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not load this student workspace.');
+      if (!data.patient) throw new Error('The local API returned no student profile.');
+      setPatient(data.patient);
+      setAssignedCounsellor(data.assignedCounsellor);
+      setScreenings(data.screenings || []);
+      const selected = data.screenings?.find(
+        (record: ScreeningRecord) =>
+          (record.reportId ?? record.id) === selectedScreeningIdRef.current
+      );
+      const firstKey = selected
+        ? (selected.reportId ?? selected.id)
+        : data.screenings?.[0]
+          ? (data.screenings[0].reportId ?? data.screenings[0].id)
           : null;
-        setSelectedScreeningId(firstKey || null);
-        setAssessments(data.assessments || []);
-        setMedications(data.medications || []);
-        setTherapyPlans(data.therapyPlans || []);
-        setAppointments(data.appointments || []);
-        setChatMessages(data.chatMessages || []);
-        setWellnessLogs(data.wellnessLogs || []);
-      }
+      setSelectedScreeningId(firstKey || null);
+      setAssessments(data.assessments || []);
+      setMedications(data.medications || []);
+      setTherapyPlans(data.therapyPlans || []);
+      setAppointments(data.appointments || []);
+      setChatMessages(data.chatMessages || []);
+      setWellnessLogs(data.wellnessLogs || []);
+    } catch (error) {
+      setPatient(null);
+      setWorkspaceError(error instanceof Error ? error.message : 'Could not load this student workspace.');
     } finally {
       setLoading(false);
     }
@@ -180,45 +210,82 @@ export default function App() {
     loadPatientWorkspace(activePatientId);
   }, [activePatientId, loadPatientWorkspace]);
 
+  // Counsellors should always land on a patient's report (whether or not the
+  // student forwarded/assigned it). If nothing is loaded yet, open the first one.
+  useEffect(() => {
+    if (authSession.role !== 'counsellor' || patient || loading || patients.length === 0) return;
+    const firstId = patients[0].id;
+    if (firstId === activePatientId) void loadPatientWorkspace(firstId);
+    else setActivePatientId(firstId);
+  }, [activePatientId, authSession.role, loadPatientWorkspace, loading, patient, patients]);
+
   const handleSelectSection = useCallback(
     (section: MainSectionId) => {
+      if (authSession.role === 'counsellor') {
+        if (section !== 'report' && section !== 'support') return;
+        if (section === 'support') {
+          setSupportSubTab('counsellor_portal');
+          navigatePath('/counsellor/portal');
+        } else {
+          navigatePath('/report');
+          if (!patient && activePatientId) {
+            void loadPatientWorkspace(activePatientId);
+          }
+        }
+        setActiveSection(section);
+        return;
+      }
       setActiveSection(section);
       navigatePath(`/${section}`);
+      if (section === 'report' && !patient && activePatientId) {
+        void loadPatientWorkspace(activePatientId);
+      }
     },
-    [navigatePath]
+    [activePatientId, authSession.role, loadPatientWorkspace, navigatePath, patient]
   );
 
+  const clearWorkspace = () => {
+    setPatients([]);
+    setCounsellors([]);
+    setPatient(null);
+    setAssignedCounsellor(null);
+    setScreenings([]);
+    setSelectedScreeningId(null);
+    setAssessments([]);
+    setMedications([]);
+    setTherapyPlans([]);
+    setAppointments([]);
+    setChatMessages([]);
+    setWellnessLogs([]);
+    setWorkspaceError(null);
+    setLoading(true);
+  };
+
   const handleStudentAuthenticated = (session: AuthSession, selectedProfile: UserProfile) => {
+    clearWorkspace();
     setAuthSession(session);
     setActivePatientId(selectedProfile.id);
+    setActiveSection('checkin');
     setRoleModalOpen(false);
+    navigatePath('/checkin');
+    setMoodCheckinOpen(true);
   };
 
   const handleCounsellorAuthenticated = (session: AuthSession) => {
+    clearWorkspace();
     setAuthSession(session);
     if (session.userId) setActiveCounsellorId(session.userId);
     setRoleModalOpen(false);
-    if (routePath.startsWith('/counsellor')) {
-      setActiveSection('support');
-      setSupportSubTab('counsellor_portal');
-      navigatePath('/counsellor/portal');
-    }
+    setActiveSection('support');
+    setSupportSubTab('counsellor_portal');
+    navigatePath('/counsellor/portal');
   };
 
   const handleLogoutCounsellor = () => {
-    const activeStudent =
-      patients.find((p) => p.id === activePatientId) || patients[0] || null;
-    setAuthSession({
-      role: 'patient',
-      token: null,
-      userId: activeStudent?.id || 'student-zainab',
-      studentId: String(activeStudent?.numericId ?? 4),
-      name: activeStudent?.name || 'Zainab Raza',
-      email: activeStudent?.email || 'zainab.raza@nu.edu.pk',
-    });
-    if (routePath.startsWith('/counsellor')) {
-      navigatePath('/checkin');
-    }
+    clearWorkspace();
+    setAuthSession(DEFAULT_STUDENT_SESSION);
+    setActiveSection('checkin');
+    navigatePath('/');
     setRoleModalOpen(true);
   };
 
@@ -252,22 +319,6 @@ export default function App() {
     }
     navigatePath('/sanctuary');
   };
-
-  // Strict route guard: any /counsellor/* URL without counsellor auth redirects to CounsellorLogin
-  if (routePath.startsWith('/counsellor') && authSession.role !== 'counsellor') {
-    return (
-      <RoleGate
-        initialMode="counsellor_login"
-        redirectNotice={
-          authSession.role === 'patient'
-            ? 'Access restricted: Patient sessions cannot open protected /counsellor routes. Sign in as Staff.'
-            : 'Protected clinical route: please sign in with Counsellor staff credentials.'
-        }
-        onStudentAuthenticated={handleStudentAuthenticated}
-        onCounsellorAuthenticated={handleCounsellorAuthenticated}
-      />
-    );
-  }
 
   const activeCounsellor =
     counsellors.find((c) => c.id === activeCounsellorId) || counsellors[0] || null;
@@ -433,6 +484,23 @@ export default function App() {
     }
 
     const scheduledCount = appointments.filter((a) => a.status === 'scheduled').length;
+    if (authSession.role === 'counsellor') {
+      return {
+        title: 'Counsellor Portal',
+        subtitle: 'Assigned caseload, stepped-care queue, and clinical sign-off.',
+        activeItemId: 'counsellor_portal',
+        onSelect: () => undefined,
+        items: [
+          {
+            id: 'counsellor_portal',
+            label: 'Assigned Student Caseload',
+            subtitle: 'Review assigned records and reports',
+            badge: authSession.staffId || 'Staff',
+            icon: Stethoscope,
+          },
+        ],
+      };
+    }
     return {
       title: 'Appointments & Support',
       subtitle: 'Counsellor scheduling, longitudinal scales, offline chat, and staff portal.',
@@ -467,14 +535,6 @@ export default function App() {
           badge: '24/7',
           icon: ShieldAlert,
         },
-        {
-          id: 'counsellor_portal',
-          label: 'Counsellor Caseload & Sign-Off Portal',
-          subtitle: 'Stepped-care queue & clinical sign-off',
-          badge: authSession.role === 'counsellor' ? 'Staff' : 'Locked',
-          locked: authSession.role !== 'counsellor',
-          icon: Stethoscope,
-        },
       ],
     };
   }, [
@@ -491,7 +551,15 @@ export default function App() {
     supportSubTab,
   ]);
 
-  const sidebarFooter = (
+  const sidebarFooter = authSession.role === 'counsellor' ? (
+    <div className="rounded-lg border border-[#1E3129] bg-[#0B1410]/70 px-2.5 py-2 text-[10px] text-[#8DA397] flex items-center justify-between gap-2">
+      <span className="flex items-center gap-1.5">
+        <Stethoscope className="w-3 h-3 text-emerald-400 shrink-0" />
+        Signed in counsellor
+      </span>
+      <span className="font-mono-tabular text-emerald-300">{authSession.staffId || authSession.userId}</span>
+    </div>
+  ) : (
     <div className="space-y-2.5 px-1">
       <div className="space-y-1">
         <label htmlFor="patient-switcher" className="text-[11px] font-medium text-[#A5BBB0] block">
@@ -503,19 +571,6 @@ export default function App() {
           onChange={(e) => {
             const nextId = e.target.value;
             setActivePatientId(nextId);
-            if (authSession.role === 'patient') {
-              const found = patients.find((p) => p.id === nextId);
-              if (found) {
-                setAuthSession({
-                  role: 'patient',
-                  token: null,
-                  userId: found.id,
-                  studentId: String(found.numericId ?? 4),
-                  name: found.name,
-                  email: found.email,
-                });
-              }
-            }
           }}
           className="w-full rounded-lg border border-[#243A31] bg-[#0B1410] px-2.5 py-1.5 text-xs text-[#E6EFEA] focus:outline-none focus:border-emerald-500/60"
         >
@@ -536,12 +591,30 @@ export default function App() {
           <Compass className="w-3 h-3 text-emerald-400 shrink-0" />
           Flask / SQLite Local
         </span>
-        <span className="font-mono-tabular text-emerald-300">
-          {authSession.role === 'counsellor' ? authSession.staffId || 'STF-101' : `UID #${patient?.numericId ?? 4}`}
-        </span>
+        <span className="font-mono-tabular text-emerald-300">{`UID #${patient?.numericId ?? 4}`}</span>
       </div>
     </div>
   );
+
+  if (routePath.startsWith('/counsellor') && (authSession.role !== 'counsellor' || !authSession.token)) {
+    return (
+      <RoleGate
+        initialMode="counsellor_login"
+        redirectNotice="Access restricted: this route requires a counsellor session."
+        onStudentAuthenticated={handleStudentAuthenticated}
+        onCounsellorAuthenticated={handleCounsellorAuthenticated}
+      />
+    );
+  }
+  if (!authSession.token) {
+    return (
+      <RoleGate
+        initialMode="landing"
+        onStudentAuthenticated={handleStudentAuthenticated}
+        onCounsellorAuthenticated={handleCounsellorAuthenticated}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen flex flex-col bg-[#09110E] text-[#E6EFEA] relative isolate">
@@ -584,9 +657,33 @@ export default function App() {
           />
 
           <div className="flex-1 min-w-0 w-full">
+            {workspaceError && (
+              <div
+                role="alert"
+                className="mb-4 rounded-xl border border-rose-500/40 bg-rose-950/50 p-4 text-sm text-rose-100"
+              >
+                <p>Workspace could not load: {workspaceError}</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void loadBootstrap();
+                    void loadPatientWorkspace(activePatientId);
+                  }}
+                  className="mt-2 text-xs underline underline-offset-2"
+                >
+                  Retry workspace load
+                </button>
+              </div>
+            )}
             {loading && !patient ? (
               <div className="bg-[#101B17]/90 border border-[#1F322A] rounded-2xl p-10 text-center text-sm text-[#9DB1A6]">
                 Loading MindCare local sanctuary...
+              </div>
+            ) : !patient ? (
+              <div className="bg-[#101B17]/90 border border-[#1F322A] rounded-2xl p-10 text-center text-sm text-[#9DB1A6]">
+                {authSession.token
+                  ? 'Student workspace data is not available yet. Check the message above or retry loading.'
+                  : 'Sign in to load your local workspace.'}
               </div>
             ) : (
               <>
@@ -621,28 +718,41 @@ export default function App() {
                   />
                 )}
 
-                {activeSection === 'report' && patient && (
-                  <ClinicalDashboard
-                    patient={patient}
-                    viewerRole={authSession.role}
-                    assignedCounsellor={assignedCounsellor}
-                    screenings={screenings}
-                    selectedScreeningId={selectedScreeningId}
-                    onSelectScreening={setSelectedScreeningId}
-                    assessments={assessments}
-                    medications={medications}
-                    therapyPlans={therapyPlans}
-                    authToken={authSession.token}
-                    activeSubTab={reportSubTab}
-                    onSelectSubTab={setReportSubTab}
-                    onOpenSanctuary={() => {
-                      setSanctuarySubTab('games');
-                      handleSelectSection('sanctuary');
-                    }}
-                    onOpenCareFocus={handleNavigateCareFocus}
-                    onOpenCounsellorLogin={() => setRoleModalOpen(true)}
-                    onFollowupRequested={() => loadPatientWorkspace(patient.id)}
-                  />
+                {activeSection === 'report' && (
+                  patient ? (
+                    <ClinicalDashboard
+                      patient={patient}
+                      viewerRole={authSession.role}
+                      assignedCounsellor={assignedCounsellor}
+                      screenings={screenings}
+                      selectedScreeningId={selectedScreeningId}
+                      onSelectScreening={setSelectedScreeningId}
+                      assessments={assessments}
+                      medications={medications}
+                      therapyPlans={therapyPlans}
+                      authToken={authSession.token}
+                      activeSubTab={reportSubTab}
+                      onSelectSubTab={setReportSubTab}
+                      onOpenSanctuary={() => {
+                        setSanctuarySubTab('games');
+                        handleSelectSection('sanctuary');
+                      }}
+                      onOpenCareFocus={handleNavigateCareFocus}
+                      onOpenCounsellorLogin={() => setRoleModalOpen(true)}
+                      onFollowupRequested={() => loadPatientWorkspace(patient.id)}
+                    />
+                  ) : (
+                    <div className="rounded-2xl border border-[#22382F] bg-[#101B17]/90 p-8 text-center space-y-2">
+                      <p className="text-sm font-medium text-[#EDF5F0]">
+                        {loading
+                          ? 'Loading clinical report...'
+                          : 'Select a student record to view their clinical report and XAI breakdown.'}
+                      </p>
+                      {workspaceError && (
+                        <p className="text-xs text-rose-300">{workspaceError}</p>
+                      )}
+                    </div>
+                  )
                 )}
 
                 {activeSection === 'sanctuary' && patient && (
@@ -656,7 +766,26 @@ export default function App() {
                   />
                 )}
 
-                {activeSection === 'support' && patient && (
+                {activeSection === 'support' && authSession.role === 'counsellor' && (
+                  activeCounsellor ? (
+                    <CounsellorPortal
+                      counsellor={activeCounsellor}
+                      authToken={authSession.token}
+                      onInspectPatientReport={(pid, reportId) => {
+                        setActivePatientId(pid);
+                        if (reportId) setSelectedScreeningId(reportId);
+                        setReportSubTab('executive');
+                        handleSelectSection('report');
+                      }}
+                    />
+                  ) : (
+                    <div role="alert" className="rounded-xl border border-amber-500/40 bg-amber-950/30 p-6 text-sm text-amber-100">
+                      Counsellor profile could not be loaded. Retry the workspace load or sign in again.
+                    </div>
+                  )
+                )}
+
+                {activeSection === 'support' && authSession.role === 'patient' && patient && (
                   <AppointmentsAndSupportWorkspace
                     activeSubTab={supportSubTab}
                     patient={patient}
@@ -724,6 +853,14 @@ export default function App() {
             />
           </div>
         </div>
+      )}
+
+      {moodCheckinOpen && authSession.role === 'patient' && (
+        <MoodCheckinPrompt
+          studentId={authSession.studentId || (patient?.numericId ? String(patient.numericId) : undefined)}
+          token={authSession.token}
+          onClose={() => setMoodCheckinOpen(false)}
+        />
       )}
 
       <CrisisSupportModal

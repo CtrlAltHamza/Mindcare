@@ -21,7 +21,9 @@ workspace_bp = Blueprint("workspace", __name__)
 
 AUTH_SECRET = (
     os.environ.get("COUNSELLOR_AUTH_SECRET")
-    or hashlib.sha256(os.urandom(32)).hexdigest()
+    # Dev default matches Mindcare_Frontend/server.ts so Express-issued tokens
+    # verify here (and vice versa) without extra configuration.
+    or "mindcare-local-dev-auth-secret"
 )
 TOKEN_TTL_MS = 12 * 3600 * 1000
 
@@ -79,7 +81,20 @@ def _verify_password(password: str, stored: str) -> bool:
 def _sign_token(claims: dict) -> str:
     import base64
 
-    payload = {**claims, "exp": _now_ms() + TOKEN_TTL_MS}
+    issued_at = int(time.time())
+    verified = claims.get("verified") is True
+    subject = str(claims.get("sub") or claims.get("user_id") or "")
+    payload = {
+        **claims,
+        "sub": subject,
+        "user_id": str(claims.get("user_id") or subject),
+        "verified": verified,
+        "verification_status": claims.get(
+            "verification_status", "verified" if verified else "pending"
+        ),
+        "iat": issued_at,
+        "exp": issued_at + TOKEN_TTL_MS // 1000,
+    }
     encoded = (
         base64.urlsafe_b64encode(json.dumps(payload).encode("utf-8"))
         .decode("ascii")
@@ -111,20 +126,85 @@ def _verify_token(token: str) -> dict | None:
             return None
         padded = encoded + "=" * (-len(encoded) % 4)
         claims = json.loads(base64.urlsafe_b64decode(padded).decode("utf-8"))
-        if claims.get("role") != "counsellor" or not claims.get("sub"):
+        subject = claims.get("sub") or claims.get("user_id")
+        if claims.get("role") not in ("counsellor", "patient") or not subject:
             return None
-        if _now_ms() > int(claims.get("exp", 0)):
+        if claims.get("user_id") is not None and str(claims["user_id"]) != str(subject):
             return None
+        expires_at = int(claims.get("exp", 0))
+        now = _now_ms() if expires_at > 100_000_000_000 else int(time.time())
+        if now > expires_at:
+            return None
+        issued_at = claims.get("iat")
+        if issued_at is not None:
+            issued_at = int(issued_at)
+            if issued_at > now + 60:
+                return None
+        verification_status = claims.get("verification_status")
+        if verification_status is not None and verification_status not in (
+            "pending",
+            "unverified",
+            "verified",
+        ):
+            return None
+        claims["sub"] = str(subject)
         return claims
     except Exception:
         return None
 
 
-def _extract_counsellor_claims() -> dict | None:
+def _extract_user_claims() -> dict | None:
     auth_header = request.headers.get("Authorization", "")
     if not auth_header.startswith("Bearer "):
         return None
     return _verify_token(auth_header[7:].strip())
+
+
+def _extract_counsellor_claims() -> dict | None:
+    claims = _extract_user_claims()
+    return claims if claims and claims.get("role") == "counsellor" else None
+
+
+def _is_verified_user(claims: dict) -> bool:
+    return claims.get("verified") is True and claims.get("verification_status") == "verified"
+
+
+def require_verified_user(fn):
+    """Future enforcement hook; issued accounts remain pending until verified."""
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        claims = _extract_user_claims()
+        if not claims:
+            return _json_err("Authentication required.", 401)
+        if not _is_verified_user(claims):
+            return _json_err("Account verification is pending.", 403)
+        request.auth_claims = claims  # type: ignore[attr-defined]
+        return fn(*args, **kwargs)
+
+    return wrapper
+
+
+@workspace_bp.before_request
+def _authenticate_workspace_request():
+    if request.method == "OPTIONS":
+        return None
+    if request.path in {
+        "/api/v1/auth/status",
+        "/api/v1/auth/counsellor-login",
+        "/api/v1/auth/student-enroll",
+        "/api/v1/auth/student-login",
+    }:
+        return None
+    if request.path in {
+        "/api/v1/portal/bootstrap",
+        "/api/v1/portal/appointments",
+    } and not request.headers.get("Authorization", "").startswith("Bearer "):
+        return None
+    claims = _extract_user_claims()
+    if not claims:
+        return _json_err("Sign in is required.", 401)
+    request.auth_claims = claims  # type: ignore[attr-defined]
+    return None
 
 
 def _require_counsellor_auth(fn):
@@ -139,6 +219,74 @@ def _require_counsellor_auth(fn):
     return wrapper
 
 
+def _require_patient_auth(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        claims = getattr(request, "auth_claims", None) or _extract_user_claims()
+        if not claims:
+            return _json_err("Sign in is required.", 401)
+        if claims.get("role") != "patient":
+            return _json_err("Student authentication is required.", 403)
+        request.auth_claims = claims  # type: ignore[attr-defined]
+        return fn(*args, **kwargs)
+
+    return wrapper
+
+
+def _authorize_patient_scope(conn, claims: dict, patient_id: str) -> bool:
+    if claims.get("role") == "patient":
+        return str(claims.get("sub")) == str(patient_id)
+    if claims.get("role") != "counsellor":
+        return False
+    patient = conn.execute(
+        "SELECT assigned_counsellor_id FROM workspace_users WHERE id = ? AND role = 'patient'",
+        (patient_id,),
+    ).fetchone()
+    return bool(patient and str(patient["assigned_counsellor_id"] or "") == str(claims.get("sub")))
+
+
+def _counsellor_student_link(conn, claims: dict, student_id: int):
+    """Resolve the signed counsellor identity and require its active student assignment."""
+    raw_sub = str(claims.get("sub") or "")
+    counsellor = None
+    if raw_sub.isdecimal():
+        counsellor = conn.execute(
+            "SELECT id FROM users WHERE id = ? AND role = 'counsellor'",
+            (int(raw_sub),),
+        ).fetchone()
+    if counsellor is None and claims.get("email"):
+        counsellor = conn.execute(
+            "SELECT id FROM users WHERE lower(email) = lower(?) AND role = 'counsellor'",
+            (str(claims["email"]),),
+        ).fetchone()
+    if counsellor is None:
+        workspace_user = conn.execute(
+            "SELECT email, name FROM workspace_users WHERE id = ? AND role = 'counsellor'",
+            (raw_sub,),
+        ).fetchone()
+        if workspace_user and workspace_user["email"]:
+            counsellor = conn.execute(
+                "SELECT id FROM users WHERE lower(email) = lower(?) AND role = 'counsellor'",
+                (workspace_user["email"],),
+            ).fetchone()
+        if counsellor is None and workspace_user:
+            counsellor = conn.execute(
+                "SELECT id FROM users WHERE lower(name) = lower(?) AND role = 'counsellor' ORDER BY id LIMIT 1",
+                (workspace_user["name"],),
+            ).fetchone()
+    if counsellor is None:
+        return None
+    link = conn.execute(
+        """
+        SELECT 1 FROM assignments
+        WHERE student_id = ? AND counsellor_id = ? AND lower(status) = 'active'
+        LIMIT 1
+        """,
+        (student_id, counsellor["id"]),
+    ).fetchone()
+    return int(counsellor["id"]) if link else None
+
+
 # ── Schema & Mapping Helpers ────────────────────────────────────────────────
 
 
@@ -147,6 +295,7 @@ def _ensure_workspace_tables(conn) -> None:
         """
         CREATE TABLE IF NOT EXISTS workspace_users (
             id TEXT PRIMARY KEY,
+            numeric_id INTEGER,
             name TEXT NOT NULL,
             email TEXT,
             staff_id TEXT,
@@ -154,11 +303,23 @@ def _ensure_workspace_tables(conn) -> None:
             password_hash TEXT,
             assigned_counsellor_id TEXT,
             language_pref TEXT DEFAULT 'en',
+            department TEXT DEFAULT '',
+            semester TEXT DEFAULT '',
+            specialization TEXT DEFAULT '',
+            bio TEXT DEFAULT '',
+            available_slots_json TEXT DEFAULT '[]',
             created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS student_enrollment_tokens (
+            student_id TEXT PRIMARY KEY,
+            token_hash TEXT NOT NULL,
+            expires_at TEXT NOT NULL
         );
 
         CREATE TABLE IF NOT EXISTS workspace_screenings (
             id TEXT PRIMARY KEY,
+            report_id TEXT,
             patient_id TEXT NOT NULL,
             risk_level INTEGER DEFAULT 1,
             risk_label TEXT DEFAULT 'Low',
@@ -302,20 +463,39 @@ def _ensure_workspace_tables(conn) -> None:
 
 
 def _map_user(row) -> dict:
+    keys = row.keys() if hasattr(row, "keys") else ()
+    raw_slots = row["available_slots_json"] if "available_slots_json" in keys else "[]"
+    try:
+        available_slots = json.loads(raw_slots or "[]")
+    except Exception:
+        available_slots = []
     return {
         "id": row["id"],
+        "numericId": row["numeric_id"] if "numeric_id" in keys else None,
         "name": row["name"],
         "email": row["email"],
         "staffId": row["staff_id"],
         "role": row["role"],
         "assignedCounsellorId": row["assigned_counsellor_id"],
         "languagePref": row["language_pref"] or "en",
+        "department": row["department"] if "department" in keys else "",
+        "semester": row["semester"] if "semester" in keys else "",
+        "specialization": row["specialization"] if "specialization" in keys else "",
+        "bio": row["bio"] if "bio" in keys else "",
+        "availableSlots": available_slots,
         "createdAt": row["created_at"],
     }
 
 
 def _resolve_patient_id(conn, raw_id: str) -> str:
     cleaned = str(raw_id).strip()
+    if cleaned.isdecimal():
+        row = conn.execute(
+            "SELECT id FROM workspace_users WHERE numeric_id = ? AND role = 'patient'",
+            (int(cleaned),),
+        ).fetchone()
+        if row:
+            return row["id"]
     row = conn.execute("SELECT id FROM workspace_users WHERE id = ?", (cleaned,)).fetchone()
     if row:
         return row["id"]
@@ -332,6 +512,243 @@ def _resolve_patient_id(conn, raw_id: str) -> str:
 
 
 # ── Auth Routes ─────────────────────────────────────────────────────────────
+
+
+def _get_student_enrollment_key() -> str:
+    val = (os.environ.get("MINDCARE_STUDENT_ENROLLMENT_KEY") or "").strip()
+    if val:
+        return val
+    # Fallback: read Mindcare_Frontend/.env if Flask started without it
+    env_path = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "Mindcare_Frontend",
+        ".env",
+    )
+    if os.path.isfile(env_path):
+        try:
+            with open(env_path, "r", encoding="utf-8") as fh:
+                for line in fh:
+                    stripped = line.strip()
+                    if stripped.startswith("MINDCARE_STUDENT_ENROLLMENT_KEY="):
+                        raw_val = stripped.split("=", 1)[1].strip().strip('"').strip("'")
+                        if raw_val:
+                            return raw_val
+        except OSError:
+            pass
+    return ""
+
+
+def _ensure_portal_student_row(conn, user_row) -> int | None:
+    """Ensure a matching integer-ID `users` row exists for mood_history / clinical_reports."""
+    if not user_row or user_row["role"] != "patient":
+        return None
+    has_users_table = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'"
+    ).fetchone()
+    if not has_users_table:
+        return None
+
+    keys = user_row.keys() if hasattr(user_row, "keys") else ()
+    num_id = user_row["numeric_id"] if "numeric_id" in keys else None
+    if num_id is None:
+        max_ws = conn.execute("SELECT COALESCE(MAX(numeric_id), 0) FROM workspace_users").fetchone()[0]
+        max_u = conn.execute("SELECT COALESCE(MAX(id), 0) FROM users").fetchone()[0]
+        num_id = max(int(max_ws or 0), int(max_u or 0), 6) + 1
+        conn.execute("UPDATE workspace_users SET numeric_id = ? WHERE id = ?", (num_id, user_row["id"]))
+
+    existing = conn.execute("SELECT id FROM users WHERE id = ?", (num_id,)).fetchone()
+    if existing is None:
+        email = user_row["email"] or f"{user_row['id']}@mindcare.local"
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO users (id, name, email, role, department, specialization)
+            VALUES (?, ?, ?, 'student', ?, NULL)
+            """,
+            (num_id, user_row["name"], email, user_row["department"] if "department" in keys else ""),
+        )
+    return int(num_id)
+
+
+def _preflight_204():
+    from flask import make_response
+
+    resp = make_response("", 204)
+    resp.headers["Access-Control-Allow-Origin"] = "*"
+    resp.headers["Access-Control-Allow-Methods"] = "POST, OPTIONS"
+    resp.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
+    return resp
+
+
+@workspace_bp.route("/api/v1/auth/student-enroll", methods=["POST", "OPTIONS"])
+def student_enroll():
+    if request.method == "OPTIONS":
+        return _preflight_204()
+    import re
+
+    body = request.get_json(silent=True) or {}
+    raw_key = body.get("enrollmentKey")
+    normalized_key = raw_key.strip() if isinstance(raw_key, str) else ""
+    normalized_email = str(body.get("email") or "").strip().lower()
+    password = body.get("password")
+    if not normalized_key or not re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]+$", normalized_email):
+        return _json_err("A valid invitation code and email address are required.", 400)
+    if not isinstance(password, str) or len(password) < 12:
+        return _json_err("Password must be at least 12 characters.", 400)
+
+    token_hash = hashlib.sha256(normalized_key.encode("utf-8")).hexdigest()
+    now_iso = _now_iso()
+
+    with portal_db.get_connection() as conn:
+        _ensure_workspace_tables(conn)
+        existing_token_user = conn.execute(
+            """
+            SELECT u.* FROM workspace_users u
+            JOIN student_enrollment_tokens t ON t.student_id = u.id
+            WHERE lower(u.email) = ? AND u.role = 'patient' AND u.password_hash IS NULL
+              AND t.token_hash = ? AND t.expires_at > ?
+            """,
+            (normalized_email, token_hash, now_iso),
+        ).fetchone()
+
+        if existing_token_user:
+            uid = existing_token_user["id"]
+            cur = conn.execute(
+                "UPDATE workspace_users SET password_hash = ? WHERE id = ? AND password_hash IS NULL",
+                (_hash_password(password), uid),
+            )
+            if cur.rowcount != 1:
+                return _json_err("This invitation has already been used.", 401)
+            conn.execute("DELETE FROM student_enrollment_tokens WHERE student_id = ?", (uid,))
+        else:
+            configured_key = _get_student_enrollment_key()
+            if not configured_key or not hmac.compare_digest(normalized_key, configured_key):
+                return _json_err("Invitation code or email is invalid or expired.", 401)
+
+            existing_user = conn.execute(
+                "SELECT * FROM workspace_users WHERE lower(email) = ?",
+                (normalized_email,),
+            ).fetchone()
+            if existing_user:
+                if existing_user["role"] == "patient" and not existing_user["password_hash"]:
+                    uid = existing_user["id"]
+                    cur = conn.execute(
+                        "UPDATE workspace_users SET password_hash = ? WHERE id = ? AND password_hash IS NULL",
+                        (_hash_password(password), uid),
+                    )
+                    if cur.rowcount != 1:
+                        return _json_err("An account with this email already exists.", 409)
+                    conn.execute("DELETE FROM student_enrollment_tokens WHERE student_id = ?", (uid,))
+                else:
+                    return _json_err("An account with this email already exists.", 409)
+            else:
+                default_counsellor = _default_counsellor_row(conn)
+                max_ws = conn.execute("SELECT COALESCE(MAX(numeric_id), 0) FROM workspace_users").fetchone()[0]
+                has_users_table = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'"
+                ).fetchone()
+                max_u = (
+                    conn.execute("SELECT COALESCE(MAX(id), 0) FROM users").fetchone()[0]
+                    if has_users_table else 0
+                )
+                next_num = max(int(max_ws or 0), int(max_u or 0), 6) + 1
+                raw_name = re.sub(r"[._-]+", " ", normalized_email.split("@")[0]).strip().title() or "Student"
+                uid = f"student-{uuid.uuid4().hex[:8]}"
+                conn.execute(
+                    """
+                    INSERT INTO workspace_users (
+                        id, numeric_id, name, email, role, assigned_counsellor_id, password_hash, created_at
+                    ) VALUES (?, ?, ?, ?, 'patient', ?, ?, ?)
+                    """,
+                    (
+                        uid,
+                        next_num,
+                        raw_name,
+                        normalized_email,
+                        default_counsellor["id"] if default_counsellor else None,
+                        _hash_password(password),
+                        now_iso,
+                    ),
+                )
+
+        user_row = conn.execute("SELECT * FROM workspace_users WHERE id = ?", (uid,)).fetchone()
+        _ensure_portal_student_row(conn, user_row)
+        user_row = conn.execute("SELECT * FROM workspace_users WHERE id = ?", (uid,)).fetchone()
+        profile = _map_user(user_row)
+        token = _sign_token(
+            {"sub": uid, "role": "patient", "email": profile["email"] or "", "name": profile["name"]}
+        )
+        return jsonify({"token": token, "access_token": token, "role": "patient", "patient": profile}), 201
+
+
+@workspace_bp.route("/api/v1/auth/student-invite", methods=["POST"])
+@_require_counsellor_auth
+def student_invite():
+    configured_key = _get_student_enrollment_key()
+    if not configured_key:
+        return _json_err(
+            "Student enrollment is not configured. Set MINDCARE_STUDENT_ENROLLMENT_KEY in Mindcare_Frontend/.env.",
+            503,
+        )
+    body = request.get_json(silent=True) or {}
+    admin_key = body.get("adminKey")
+    normalized_admin_key = admin_key.strip() if isinstance(admin_key, str) else ""
+    if not normalized_admin_key or not hmac.compare_digest(normalized_admin_key, configured_key):
+        return _json_err("A valid enrollment administration key is required.", 401)
+    student_id = body.get("studentId")
+    if not student_id:
+        return _json_err("studentId is required.", 400)
+
+    claims = request.counsellor_claims  # type: ignore[attr-defined]
+    with portal_db.get_connection() as conn:
+        _ensure_workspace_tables(conn)
+        student = conn.execute(
+            "SELECT id FROM workspace_users WHERE id = ? AND role = 'patient' AND assigned_counsellor_id = ?",
+            (student_id, claims["sub"]),
+        ).fetchone()
+        if not student:
+            return _json_err("Assigned student profile not found.", 404)
+        import base64
+        invite = base64.urlsafe_b64encode(os.urandom(32)).decode("ascii").rstrip("=")
+        from datetime import timedelta
+        expires_at = (datetime.now(timezone.utc) + timedelta(hours=24)).isoformat()
+        token_hash = hashlib.sha256(invite.encode("utf-8")).hexdigest()
+        conn.execute(
+            """
+            INSERT INTO student_enrollment_tokens (student_id, token_hash, expires_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(student_id) DO UPDATE SET
+                token_hash = excluded.token_hash,
+                expires_at = excluded.expires_at
+            """,
+            (student_id, token_hash, expires_at),
+        )
+        return jsonify({"studentId": student_id, "enrollmentKey": invite, "expiresAt": expires_at}), 201
+
+
+@workspace_bp.route("/api/v1/auth/student-login", methods=["POST", "OPTIONS"])
+def student_login():
+    if request.method == "OPTIONS":
+        return _preflight_204()
+    body = request.get_json(silent=True) or {}
+    normalized_email = str(body.get("email") or "").strip().lower()
+    password = body.get("password")
+    if not normalized_email or not isinstance(password, str):
+        return _json_err("Email and password are required.", 400)
+
+    with portal_db.get_connection() as conn:
+        _ensure_workspace_tables(conn)
+        row = conn.execute(
+            "SELECT * FROM workspace_users WHERE lower(email) = ? AND role = 'patient'",
+            (normalized_email,),
+        ).fetchone()
+        if not row or not row["password_hash"] or not _verify_password(password, row["password_hash"]):
+            return _json_err("Email or password is incorrect.", 401)
+        _ensure_portal_student_row(conn, row)
+        profile = _map_user(row)
+        token = _sign_token(
+            {"sub": profile["id"], "role": "patient", "email": profile["email"] or "", "name": profile["name"]}
+        )
+        return jsonify({"token": token, "access_token": token, "role": "patient", "patient": profile})
 
 
 @workspace_bp.route("/api/v1/auth/status", methods=["GET"])
@@ -426,24 +843,46 @@ def counsellor_login():
 
 @workspace_bp.route("/api/bootstrap", methods=["GET"])
 def bootstrap():
+    claims = request.auth_claims  # type: ignore[attr-defined]
     with portal_db.get_connection() as conn:
         _ensure_workspace_tables(conn)
         users = [_map_user(r) for r in conn.execute("SELECT * FROM workspace_users ORDER BY name ASC").fetchall()]
+        if claims["role"] == "patient":
+            patients = [user for user in users if user["id"] == claims["sub"]]
+            counsellors = [
+                user for user in users
+                if user["role"] == "counsellor"
+                and user["id"] == (patients[0]["assignedCounsellorId"] if patients else None)
+            ]
+        else:
+            counsellor = next(
+                (user for user in users if user["id"] == claims["sub"] and user["role"] == "counsellor"),
+                None,
+            )
+            patients = [
+                user for user in users
+                if user["role"] == "patient"
+                and user["assignedCounsellorId"] == claims["sub"]
+            ]
+            counsellors = [counsellor] if counsellor else []
         return jsonify(
             {
-                "patients": [u for u in users if u["role"] == "patient"],
-                "counsellors": [u for u in users if u["role"] == "counsellor"],
+                "patients": patients,
+                "counsellors": counsellors,
             }
         )
 
 
 @workspace_bp.route("/api/patient/<patient_id>/workspace", methods=["GET"])
 def patient_workspace(patient_id: str):
+    claims = request.auth_claims  # type: ignore[attr-defined]
     with portal_db.get_connection() as conn:
         _ensure_workspace_tables(conn)
         p_row = conn.execute("SELECT * FROM workspace_users WHERE id = ?", (patient_id,)).fetchone()
         if not p_row:
             return _json_err("Patient profile not found", 404)
+        if p_row["role"] != "patient" or not _authorize_patient_scope(conn, claims, patient_id):
+            return _json_err("You cannot access this student workspace.", 403)
 
         patient = _map_user(p_row)
         assigned_counsellor = None
@@ -632,7 +1071,11 @@ def patient_workspace(patient_id: str):
 
 
 @workspace_bp.route("/api/patients/<patient_id>/link-counsellor", methods=["POST"])
+@_require_patient_auth
 def link_counsellor(patient_id: str):
+    claims = request.auth_claims  # type: ignore[attr-defined]
+    if claims["sub"] != patient_id:
+        return _json_err("You can only update your own counsellor link.", 403)
     body = request.get_json(silent=True) or {}
     counsellor_id = body.get("counsellorId")
     with portal_db.get_connection() as conn:
@@ -650,8 +1093,34 @@ def link_counsellor(patient_id: str):
         return jsonify({"ok": True, "assignedCounsellorId": counsellor_id})
 
 
+def _default_counsellor_row(conn):
+    """Base campus counsellor (counsellor@mindcare.edu.pk / STF-101) with fallback."""
+    row = conn.execute(
+        "SELECT id FROM workspace_users WHERE LOWER(email) = 'counsellor@mindcare.edu.pk' "
+        "AND role = 'counsellor' LIMIT 1"
+    ).fetchone()
+    if row is None:
+        row = conn.execute(
+            "SELECT id FROM workspace_users WHERE role = 'counsellor' ORDER BY created_at ASC LIMIT 1"
+        ).fetchone()
+    return row
+
+
+def _latest_report_json(conn, patient_id):
+    """Most recent full screening report payload for a workspace patient."""
+    row = conn.execute(
+        "SELECT payload_json FROM workspace_screenings WHERE patient_id = ? "
+        "ORDER BY created_at DESC LIMIT 1",
+        (patient_id,),
+    ).fetchone()
+    if row and row["payload_json"]:
+        return row["payload_json"]
+    return None
+
+
 @workspace_bp.route("/api/patients/<patient_id>/request-followup", methods=["POST"])
 def request_followup(patient_id: str):
+    claims = request.auth_claims  # type: ignore[attr-defined]
     body = request.get_json(silent=True) or {}
     screening_id = body.get("screeningId")
     note = body.get("note")
@@ -660,12 +1129,12 @@ def request_followup(patient_id: str):
         p_row = conn.execute("SELECT * FROM workspace_users WHERE id = ?", (patient_id,)).fetchone()
         if not p_row:
             return _json_err("Patient not found", 404)
+        if p_row["role"] != "patient" or not _authorize_patient_scope(conn, claims, patient_id):
+            return _json_err("You cannot request follow-up for this student.", 403)
 
         counsellor_id = p_row["assigned_counsellor_id"]
         if not counsellor_id:
-            c_row = conn.execute(
-                "SELECT id FROM workspace_users WHERE role = 'counsellor' LIMIT 1"
-            ).fetchone()
+            c_row = _default_counsellor_row(conn)
             counsellor_id = c_row["id"] if c_row else None
             if counsellor_id:
                 conn.execute(
@@ -675,12 +1144,13 @@ def request_followup(patient_id: str):
 
         alert_id = f"followup-{uuid.uuid4().hex[:8]}"
         now = _now_iso()
+        report_json = _latest_report_json(conn, patient_id)
         conn.execute(
             """
             INSERT INTO workspace_alerts
                 (id, patient_id, counsellor_id, screening_id, risk_level, trigger_channel,
-                 similarity_score, matched_markers_json, status, created_at)
-            VALUES (?, ?, ?, ?, 7, 'voluntary_counsellor_followup', 1.0, ?, 'open', ?)
+                 similarity_score, matched_markers_json, report_json, status, created_at)
+            VALUES (?, ?, ?, ?, 7, 'voluntary_counsellor_followup', 1.0, ?, ?, 'open', ?)
             """,
             (
                 alert_id,
@@ -688,6 +1158,7 @@ def request_followup(patient_id: str):
                 counsellor_id,
                 screening_id,
                 json.dumps([note or "Student voluntarily requested warm campus counsellor follow-up"]),
+                report_json,
                 now,
             ),
         )
@@ -698,9 +1169,13 @@ def request_followup(patient_id: str):
 
 
 @workspace_bp.route("/api/assessments", methods=["POST"])
+@_require_patient_auth
 def submit_assessment():
     body = request.get_json(silent=True) or {}
     patient_id = body.get("patientId")
+    claims = request.auth_claims  # type: ignore[attr-defined]
+    if str(patient_id or "") != claims["sub"]:
+        return _json_err("You can only submit assessments for your own account.", 403)
     atype = str(body.get("type", "")).upper()
     responses = body.get("responses", [])
     reaction_ms = body.get("reactionMs")
@@ -839,9 +1314,13 @@ def submit_assessment():
 
 
 @workspace_bp.route("/api/medications", methods=["POST"])
+@_require_patient_auth
 def create_medication():
     body = request.get_json(silent=True) or {}
     patient_id = body.get("patientId")
+    claims = request.auth_claims  # type: ignore[attr-defined]
+    if str(patient_id or "") != claims["sub"]:
+        return _json_err("You can only update your own medication records.", 403)
     name = str(body.get("name") or "").strip()
     dosage = str(body.get("dosage") or "").strip()
     schedule = str(body.get("schedule") or "").strip()
@@ -877,12 +1356,22 @@ def create_medication():
 
 
 @workspace_bp.route("/api/medications/<med_id>/log", methods=["POST"])
+@_require_patient_auth
 def log_medication(med_id: str):
     body = request.get_json(silent=True) or {}
+    patient_id = str(body.get("patientId") or "")
+    claims = request.auth_claims  # type: ignore[attr-defined]
+    if patient_id != claims["sub"]:
+        return _json_err("You can only update your own medication records.", 403)
     log_id = f"mlog-{uuid.uuid4().hex[:8]}"
     logged_at = _now_iso()
     with portal_db.get_connection() as conn:
         _ensure_workspace_tables(conn)
+        if conn.execute(
+            "SELECT 1 FROM workspace_medications WHERE id = ? AND patient_id = ?",
+            (med_id, patient_id),
+        ).fetchone() is None:
+            return _json_err("Medication not found for this student.", 404)
         conn.execute(
             """
             INSERT INTO workspace_medication_logs
@@ -914,6 +1403,7 @@ def log_medication(med_id: str):
 def create_therapy_plan():
     body = request.get_json(silent=True) or {}
     patient_id = body.get("patientId")
+    claims = request.auth_claims  # type: ignore[attr-defined]
     title = str(body.get("title") or "").strip()
     if not patient_id or not title:
         return _json_err("patientId and title are required", 400)
@@ -932,6 +1422,9 @@ def create_therapy_plan():
 
     with portal_db.get_connection() as conn:
         _ensure_workspace_tables(conn)
+        if not _authorize_patient_scope(conn, claims, str(patient_id)):
+            return _json_err("You cannot create a care plan for this student.", 403)
+        counsellor_id = claims["sub"] if claims["role"] == "counsellor" else None
         conn.execute(
             """
             INSERT INTO workspace_therapy_plans
@@ -941,7 +1434,7 @@ def create_therapy_plan():
             (
                 plan_id,
                 patient_id,
-                body.get("counsellorId"),
+                counsellor_id,
                 title,
                 str(body.get("modality") or "CBT").strip(),
                 str(body.get("goals") or "").strip(),
@@ -955,7 +1448,7 @@ def create_therapy_plan():
         {
             "id": plan_id,
             "patientId": patient_id,
-            "counsellorId": body.get("counsellorId"),
+            "counsellorId": counsellor_id,
             "title": title,
             "modality": str(body.get("modality") or "CBT").strip(),
             "goals": str(body.get("goals") or "").strip(),
@@ -971,6 +1464,7 @@ def create_therapy_plan():
 def toggle_milestone(plan_id: str):
     body = request.get_json(silent=True) or {}
     milestone_id = body.get("milestoneId")
+    claims = request.auth_claims  # type: ignore[attr-defined]
     with portal_db.get_connection() as conn:
         _ensure_workspace_tables(conn)
         row = conn.execute(
@@ -978,6 +1472,8 @@ def toggle_milestone(plan_id: str):
         ).fetchone()
         if not row:
             return _json_err("Therapy plan not found", 404)
+        if not _authorize_patient_scope(conn, claims, row["patient_id"]):
+            return _json_err("You cannot update this care plan.", 403)
 
         milestones = [
             {**m, "done": (not m.get("done")) if m.get("id") == milestone_id else m.get("done")}
@@ -994,9 +1490,13 @@ def toggle_milestone(plan_id: str):
 
 
 @workspace_bp.route("/api/appointments", methods=["POST"])
+@_require_patient_auth
 def create_workspace_appointment():
     body = request.get_json(silent=True) or {}
     patient_id = body.get("patientId")
+    claims = request.auth_claims  # type: ignore[attr-defined]
+    if str(patient_id or "") != claims["sub"]:
+        return _json_err("You can only book appointments for your own account.", 403)
     counsellor_id = body.get("counsellorId")
     slot_iso = body.get("slotIso")
     reason = str(body.get("reason") or "").strip()
@@ -1031,9 +1531,13 @@ def create_workspace_appointment():
 
 
 @workspace_bp.route("/api/wellness-logs", methods=["POST"])
+@_require_patient_auth
 def create_wellness_log():
     body = request.get_json(silent=True) or {}
     patient_id = body.get("patientId")
+    claims = request.auth_claims  # type: ignore[attr-defined]
+    if str(patient_id or "") != claims["sub"]:
+        return _json_err("You can only save wellness logs to your own account.", 403)
     track = body.get("track")
     title = str(body.get("title") or "").strip()
     if not patient_id or not track or not title:
@@ -1094,10 +1598,12 @@ def portal_review_note():
     with portal_db.get_connection() as conn:
         _ensure_workspace_tables(conn)
         row = conn.execute(
-            "SELECT id FROM workspace_screenings WHERE id = ?", (screening_id,)
+            "SELECT id, patient_id FROM workspace_screenings WHERE id = ?", (screening_id,)
         ).fetchone()
         if not row:
             return _json_err("Screening record not found.", 404)
+        if not _authorize_patient_scope(conn, claims, row["patient_id"]):
+            return _json_err("This screening is not assigned to you.", 403)
         conn.execute(
             "UPDATE workspace_screenings SET clinical_review_notes_json = ? WHERE id = ?",
             (json.dumps(review), screening_id),
@@ -1109,9 +1615,573 @@ def portal_review_note():
 @workspace_bp.route("/api/alerts/<alert_id>", methods=["PATCH"])
 @_require_counsellor_auth
 def update_workspace_alert(alert_id: str):
+    claims = request.counsellor_claims  # type: ignore[attr-defined]
     body = request.get_json(silent=True) or {}
     status = body.get("status", "acknowledged")
     with portal_db.get_connection() as conn:
         _ensure_workspace_tables(conn)
+        alert = conn.execute(
+            "SELECT counsellor_id FROM workspace_alerts WHERE id = ?", (alert_id,)
+        ).fetchone()
+        if not alert:
+            return _json_err("Alert not found.", 404)
+        if alert["counsellor_id"] != claims["sub"]:
+            return _json_err("This alert is not assigned to you.", 403)
         conn.execute("UPDATE workspace_alerts SET status = ? WHERE id = ?", (status, alert_id))
     return jsonify({"ok": True, "id": alert_id, "status": status})
+
+
+@workspace_bp.route(
+    "/api/v1/portal/students/<int:student_id>/mood-history",
+    methods=["GET"],
+)
+@_require_counsellor_auth
+def student_mood_history(student_id: int):
+    claims = request.counsellor_claims  # type: ignore[attr-defined]
+    try:
+        limit = int(request.args.get("limit", "100"))
+    except (TypeError, ValueError):
+        return _json_err("limit must be an integer.", 400)
+    if not 1 <= limit <= 500:
+        return _json_err("limit must be between 1 and 500.", 400)
+
+    with portal_db.get_connection() as conn:
+        _ensure_workspace_tables(conn)
+        student = conn.execute(
+            "SELECT id FROM users WHERE id = ? AND role = 'student'",
+            (student_id,),
+        ).fetchone()
+        if student is None:
+            return _json_err("Student not found.", 404)
+        if _counsellor_student_link(conn, claims, student_id) is None:
+            return _json_err("An active counsellor-student link is required.", 403)
+        records = portal_db.get_mood_history(student_id, limit=limit)
+
+    latest_delta = next(
+        (item["baseline_delta"] for item in reversed(records) if item.get("baseline_delta")),
+        None,
+    )
+    return jsonify({
+        "student_id": student_id,
+        "mood_history": records,
+        "baseline_shift_summary": latest_delta.get("summary") if latest_delta else None,
+        "divergence_alerts": [
+            item for item in records if item.get("masked_affect_flag")
+        ],
+        "not_a_diagnosis": True,
+    })
+
+
+# ── Screenings Persistence, Appointments, Portal Bootstrap & Caseload ───────
+
+
+def _map_screening_row(r) -> dict:
+    item = json.loads(r["payload_json"])
+    item["id"] = r["id"]
+    item["patientId"] = r["patient_id"]
+    item["reportId"] = r["report_id"] if "report_id" in r.keys() else None
+    item["createdAt"] = r["created_at"]
+    if r["clinical_review_notes_json"]:
+        item["clinicalReview"] = json.loads(r["clinical_review_notes_json"])
+    return item
+
+
+def _map_assessment_row(r) -> dict:
+    return {
+        "id": r["id"],
+        "patientId": r["patient_id"],
+        "type": r["type"],
+        "responses": json.loads(r["responses_json"]),
+        "rawScore": r["raw_score"],
+        "maxScore": r["max_score"],
+        "severityBand": r["severity_band"],
+        "reactionMs": r["reaction_ms"],
+        "accuracyPct": r["accuracy_pct"],
+        "normalizedRisk": r["normalized_risk"],
+        "createdAt": r["created_at"],
+    }
+
+
+def _get_appointments_for_user(conn, user_id: str, role: str) -> list[dict]:
+    col = "a.counsellor_id" if role == "counsellor" else "a.patient_id"
+    rows = conn.execute(
+        f"""
+        SELECT a.*, p.name AS patient_name, c.name AS counsellor_name
+        FROM workspace_appointments a
+        LEFT JOIN workspace_users p ON a.patient_id = p.id
+        LEFT JOIN workspace_users c ON a.counsellor_id = c.id
+        WHERE {col} = ?
+        ORDER BY a.slot_iso ASC
+        """,
+        (user_id,),
+    ).fetchall()
+    return [
+        {
+            "id": a["id"],
+            "patientId": a["patient_id"],
+            "patientName": a["patient_name"],
+            "counsellorId": a["counsellor_id"],
+            "counsellorName": a["counsellor_name"],
+            "slotIso": a["slot_iso"],
+            "reason": a["reason"],
+            "status": a["status"],
+            "sessionNotes": a["session_notes"],
+            "riskAtSession": a["risk_at_session"],
+            "createdAt": a["created_at"],
+        }
+        for a in rows
+    ]
+
+
+def _get_counsellor_caseload(conn, counsellor_id: str) -> list[dict]:
+    patients = conn.execute(
+        """
+        SELECT * FROM workspace_users
+        WHERE role = 'patient' AND assigned_counsellor_id = ?
+        ORDER BY name ASC
+        """,
+        (counsellor_id,),
+    ).fetchall()
+
+    caseload = []
+    for p_row in patients:
+        patient = _map_user(p_row)
+        pid = patient["id"]
+        screenings = [
+            _map_screening_row(r)
+            for r in conn.execute(
+                "SELECT * FROM workspace_screenings WHERE patient_id = ? ORDER BY created_at DESC LIMIT 10",
+                (pid,),
+            ).fetchall()
+        ]
+        assessments = [
+            _map_assessment_row(r)
+            for r in conn.execute(
+                "SELECT * FROM workspace_assessments WHERE patient_id = ? ORDER BY created_at DESC LIMIT 20",
+                (pid,),
+            ).fetchall()
+        ]
+        meds = []
+        all_logs = []
+        for m in conn.execute(
+            "SELECT * FROM workspace_medications WHERE patient_id = ? ORDER BY created_at DESC",
+            (pid,),
+        ).fetchall():
+            logs = [
+                {
+                    "id": lg["id"],
+                    "medicationId": lg["medication_id"],
+                    "patientId": lg["patient_id"],
+                    "status": lg["status"],
+                    "sideEffectNote": lg["side_effect_note"],
+                    "loggedAt": lg["logged_at"],
+                }
+                for lg in conn.execute(
+                    "SELECT * FROM workspace_medication_logs WHERE medication_id = ? ORDER BY logged_at DESC LIMIT 30",
+                    (m["id"],),
+                ).fetchall()
+            ]
+            all_logs.extend(logs)
+            meds.append(
+                {
+                    "id": m["id"],
+                    "patientId": m["patient_id"],
+                    "name": m["name"],
+                    "dosage": m["dosage"],
+                    "schedule": m["schedule"],
+                    "prescriberNotes": m["prescriber_notes"],
+                    "active": bool(m["active"]),
+                    "createdAt": m["created_at"],
+                    "logs": logs,
+                }
+            )
+        adherence_pct = (
+            round((sum(1 for l in all_logs if l["status"] == "taken") / len(all_logs)) * 100)
+            if all_logs else 100
+        )
+        open_alerts = [
+            {
+                "id": al["id"],
+                "patientId": al["patient_id"],
+                "patientName": patient["name"],
+                "counsellorId": al["counsellor_id"],
+                "screeningId": al["screening_id"],
+                "riskLevel": al["risk_level"],
+                "triggerChannel": al["trigger_channel"],
+                "similarityScore": al["similarity_score"],
+                "matchedMarkers": json.loads(al["matched_markers_json"] or "[]"),
+                "status": al["status"],
+                "createdAt": al["created_at"],
+            }
+            for al in conn.execute(
+                "SELECT * FROM workspace_alerts WHERE patient_id = ? AND status != 'resolved' ORDER BY created_at DESC",
+                (pid,),
+            ).fetchall()
+        ]
+        therapy_plans = [
+            {
+                "id": p["id"],
+                "patientId": p["patient_id"],
+                "counsellorId": p["counsellor_id"],
+                "title": p["title"],
+                "modality": p["modality"],
+                "goals": p["goals"],
+                "milestones": json.loads(p["milestones_json"] or "[]"),
+                "status": p["status"],
+                "createdAt": p["created_at"],
+                "updatedAt": p["updated_at"],
+            }
+            for p in conn.execute(
+                "SELECT * FROM workspace_therapy_plans WHERE patient_id = ? ORDER BY updated_at DESC",
+                (pid,),
+            ).fetchall()
+        ]
+        caseload.append(
+            {
+                "patient": patient,
+                "latestScreening": screenings[0] if screenings else None,
+                "latestPhq9": next((a for a in assessments if a["type"] == "PHQ-9"), None),
+                "latestGad7": next((a for a in assessments if a["type"] == "GAD-7"), None),
+                "latestPss10": next((a for a in assessments if a["type"] == "PSS-10"), None),
+                "latestStroop": next((a for a in assessments if a["type"] == "STROOP"), None),
+                "adherencePct": adherence_pct,
+                "openAlerts": open_alerts,
+                "therapyPlans": therapy_plans,
+                "appointments": _get_appointments_for_user(conn, pid, "patient"),
+                "medications": meds,
+                "screeningHistory": screenings,
+                "assessmentHistory": assessments,
+            }
+        )
+    return caseload
+
+
+def _compute_stepped_priority(item: dict) -> tuple[str, int]:
+    latest = item.get("latestScreening") or {}
+    has_crisis = (
+        bool(latest.get("crisisFlagged"))
+        or bool(latest.get("safety_notice"))
+        or int(latest.get("riskLevel") or 1) >= 7
+        or any(
+            int(a.get("riskLevel") or 0) >= 7
+            or "crisis" in str(a.get("triggerChannel") or "")
+            or "voluntary_counsellor_followup" in str(a.get("triggerChannel") or "")
+            for a in item.get("openAlerts", [])
+        )
+    )
+    if has_crisis:
+        return "URGENT", 3
+    is_moderate = (
+        int(latest.get("riskLevel") or 1) >= 4
+        or bool(latest.get("maskedAffect"))
+        or len(item.get("openAlerts", [])) > 0
+        or int((item.get("latestPhq9") or {}).get("rawScore") or 0) >= 10
+        or int((item.get("latestGad7") or {}).get("rawScore") or 0) >= 10
+    )
+    if is_moderate:
+        return "MODERATE_SUPPORT", 2
+    return "LOW_ROUTINE", 1
+
+
+def persist_screening_for_patient(conn, patient_id: str, result: dict) -> dict:
+    """Persist screening in workspace_screenings and clinical_reports directly in SQLite."""
+    _ensure_workspace_tables(conn)
+    p_row = conn.execute("SELECT * FROM workspace_users WHERE id = ?", (patient_id,)).fetchone()
+    if not p_row:
+        raise ValueError("Patient not found")
+    num_id = _ensure_portal_student_row(conn, p_row)
+
+    scr_id = f"scr-{uuid.uuid4()}"
+    created_at = _now_iso()
+    risk_level = result.get("riskLevel") if isinstance(result.get("riskLevel"), int) else (result.get("risk_level") or 1)
+    risk_level = max(1, min(8, int(risk_level)))
+    risk_label = result.get("riskLabel") or ("High" if risk_level >= 6 else "Moderate" if risk_level >= 4 else "Low")
+    fusion = result.get("fusion") if isinstance(result.get("fusion"), dict) else {}
+    fused_state = result.get("fused_state") or result.get("fusedState") or fusion.get("state")
+    crisis_flagged = bool(result.get("crisisFlagged") or fusion.get("urgent"))
+    masked_affect = bool(result.get("maskedAffect"))
+    safety_notice = result.get("safety_notice") or (1 if crisis_flagged else None)
+
+    report_id = str(uuid.uuid4())
+    report_payload = {**result, "screening_id": scr_id, "risk_level": risk_level}
+    stepped_care = ((result.get("clinical_report") or {}).get("stepped_care")) if isinstance(result.get("clinical_report"), dict) else None
+    stepped_care_text = json.dumps(stepped_care, ensure_ascii=False) if stepped_care is not None else None
+    summary_text = result.get("feedbackSummary") or (
+        ((result.get("clinical_report") or {}).get("clinician_summary_text"))
+        if isinstance(result.get("clinical_report"), dict) else None
+    )
+
+    if num_id is not None:
+        has_cr = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='clinical_reports'"
+        ).fetchone()
+        if has_cr:
+            conn.execute(
+                """
+                INSERT INTO clinical_reports (report_id, student_id, risk_level, stepped_care, summary_text, report_json)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (report_id, num_id, risk_level, stepped_care_text, summary_text, json.dumps(report_payload, ensure_ascii=False)),
+            )
+
+    conn.execute(
+        """
+        INSERT INTO workspace_screenings (
+            id, report_id, patient_id, risk_level, risk_label, fused_state,
+            crisis_flagged, masked_affect, safety_notice, payload_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            scr_id,
+            report_id,
+            patient_id,
+            risk_level,
+            risk_label,
+            fused_state,
+            1 if crisis_flagged else 0,
+            1 if masked_affect else 0,
+            str(safety_notice) if safety_notice else None,
+            json.dumps(result, ensure_ascii=False),
+            created_at,
+        ),
+    )
+
+    if crisis_flagged or risk_level >= 5:
+        alert_id = f"alert-{uuid.uuid4().hex[:8]}"
+        markers = result.get("crisisMatches") if crisis_flagged else ((result.get("xaiPayload") or {}).get("topDrivers") or [])[:3]
+        trigger_channel = (
+            "crisis_safety_gate" if crisis_flagged
+            else "fusion + masked_affect" if masked_affect
+            else "multimodal_fusion"
+        )
+        alert_counsellor_id = p_row["assigned_counsellor_id"]
+        if not alert_counsellor_id:
+            base_row = _default_counsellor_row(conn)
+            alert_counsellor_id = base_row["id"] if base_row else None
+        conn.execute(
+            """
+            INSERT INTO workspace_alerts (
+                id, patient_id, counsellor_id, screening_id, risk_level, trigger_channel,
+                similarity_score, matched_markers_json, report_json, status, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)
+            """,
+            (
+                alert_id,
+                patient_id,
+                alert_counsellor_id,
+                scr_id,
+                risk_level,
+                trigger_channel,
+                float(result.get("crisisScore") or 0.0),
+                json.dumps(markers or [], ensure_ascii=False),
+                json.dumps(result, ensure_ascii=False),
+                created_at,
+            ),
+        )
+
+    return {"id": scr_id, "createdAt": created_at, "reportId": report_id}
+
+
+@workspace_bp.route("/api/v1/screenings", methods=["POST"])
+def persist_screening():
+    body = request.get_json(silent=True) or {}
+    patient_id = body.get("patientId")
+    raw_result = body.get("result")
+    if not patient_id or not isinstance(raw_result, dict):
+        return _json_err("patientId and result are required", 400)
+
+    claims = request.auth_claims  # type: ignore[attr-defined]
+    with portal_db.get_connection() as conn:
+        _ensure_workspace_tables(conn)
+        p_row = conn.execute("SELECT * FROM workspace_users WHERE id = ?", (patient_id,)).fetchone()
+        if not p_row:
+            return _json_err("Patient not found", 404)
+        if not _authorize_patient_scope(conn, claims, patient_id):
+            return _json_err("You cannot analyze for this student.", 403)
+
+        result = {
+            **raw_result,
+            "patientId": patient_id,
+            "textInput": body.get("textInput") if body.get("textInput") is not None else raw_result.get("textInput"),
+            "transcript": body.get("transcript") if body.get("transcript") is not None else raw_result.get("transcript"),
+            "selfReport": body.get("selfReport") if body.get("selfReport") is not None else raw_result.get("selfReport"),
+        }
+        persisted = persist_screening_for_patient(conn, patient_id, result)
+        return jsonify({
+            **result,
+            "id": persisted["id"],
+            "createdAt": persisted["createdAt"],
+            "reportId": persisted["reportId"],
+            "report_id": persisted["reportId"],
+        })
+
+
+@workspace_bp.route("/api/appointments/<appointment_id>", methods=["PATCH"])
+@_require_counsellor_auth
+def update_workspace_appointment(appointment_id: str):
+    claims = request.counsellor_claims  # type: ignore[attr-defined]
+    body = request.get_json(silent=True) or {}
+    with portal_db.get_connection() as conn:
+        _ensure_workspace_tables(conn)
+        existing = conn.execute(
+            "SELECT * FROM workspace_appointments WHERE id = ?",
+            (appointment_id,),
+        ).fetchone()
+        if not existing:
+            return _json_err("Appointment not found", 404)
+        if existing["counsellor_id"] != claims["sub"]:
+            return _json_err("This appointment is not assigned to you.", 403)
+        conn.execute(
+            "UPDATE workspace_appointments SET status = ?, session_notes = ? WHERE id = ?",
+            (
+                body.get("status") or existing["status"],
+                body.get("sessionNotes") if body.get("sessionNotes") is not None else existing["session_notes"],
+                appointment_id,
+            ),
+        )
+    return jsonify({"ok": True})
+
+
+@workspace_bp.route("/api/v1/portal/appointments", methods=["GET", "POST"])
+def workspace_portal_appointments():
+    if not request.headers.get("Authorization", "").startswith("Bearer "):
+        from flask import current_app
+        ep = "portal_create_appointment" if request.method == "POST" else "portal_list_appointments"
+        fn = current_app.view_functions.get(ep)
+        if fn is not None:
+            return fn()
+        return _json_err("Portal appointments endpoint unavailable.", 500)
+
+    claims = _extract_user_claims()
+    if not claims:
+        return _json_err("Sign in is required.", 401)
+    if request.method == "POST":
+        from flask import current_app
+        fn = current_app.view_functions.get("portal_create_appointment")
+        if fn is not None:
+            return fn()
+        return _json_err("Portal appointments endpoint unavailable.", 500)
+
+    student_param = (request.args.get("student_id") or "").strip()
+    with portal_db.get_connection() as conn:
+        _ensure_workspace_tables(conn)
+        if student_param:
+            resolved_id = _resolve_patient_id(conn, student_param)
+            if claims["role"] == "patient" and claims["sub"] != resolved_id:
+                return _json_err("You cannot access another student's appointments.", 403)
+            if claims["role"] == "counsellor":
+                row = conn.execute(
+                    "SELECT assigned_counsellor_id FROM workspace_users WHERE id = ?",
+                    (resolved_id,),
+                ).fetchone()
+                if not row or row["assigned_counsellor_id"] != claims["sub"]:
+                    return _json_err("This student is not assigned to you.", 403)
+            appointments = _get_appointments_for_user(conn, resolved_id, "patient")
+            counsellors = [
+                _map_user(r)
+                for r in conn.execute(
+                    "SELECT * FROM workspace_users WHERE role = 'counsellor' ORDER BY name ASC"
+                ).fetchall()
+            ]
+            return jsonify({"patientId": resolved_id, "appointments": appointments, "counsellors": counsellors})
+
+        if claims["role"] != "counsellor":
+            return _json_err("Counsellor authentication required for full appointments queue.", 401)
+        appointments = _get_appointments_for_user(conn, claims["sub"], "counsellor")
+        return jsonify({"counsellorId": claims["sub"], "appointments": appointments})
+
+
+@workspace_bp.route("/api/v1/portal/bootstrap", methods=["GET"])
+def workspace_portal_bootstrap():
+    if not request.headers.get("Authorization", "").startswith("Bearer "):
+        import app as _app_mod
+        return _app_mod.portal_bootstrap()
+
+    claims = _extract_user_claims()
+    if not claims:
+        return _json_err("Sign in is required.", 401)
+
+    user_id_param = (request.args.get("user_id") or "").strip()
+    with portal_db.get_connection() as conn:
+        _ensure_workspace_tables(conn)
+        if user_id_param:
+            resolved_id = _resolve_patient_id(conn, user_id_param)
+            if claims["role"] == "patient" and claims["sub"] != resolved_id:
+                return _json_err("You cannot access another student workspace.", 403)
+            p_row = conn.execute("SELECT * FROM workspace_users WHERE id = ?", (resolved_id,)).fetchone()
+            if not p_row:
+                return _json_err("Student not found", 404)
+            if claims["role"] == "counsellor" and p_row["assigned_counsellor_id"] != claims["sub"]:
+                return _json_err("This student is not assigned to you.", 403)
+            patient = _map_user(p_row)
+            counsellors = [
+                _map_user(r)
+                for r in conn.execute(
+                    "SELECT * FROM workspace_users WHERE role = 'counsellor' ORDER BY name ASC"
+                ).fetchall()
+            ]
+            assigned_counsellor = next(
+                (c for c in counsellors if c["id"] == patient["assignedCounsellorId"]),
+                None,
+            )
+            appointments = _get_appointments_for_user(conn, resolved_id, "patient")
+            latest_scr_row = conn.execute(
+                "SELECT * FROM workspace_screenings WHERE patient_id = ? ORDER BY created_at DESC LIMIT 1",
+                (resolved_id,),
+            ).fetchone()
+            return jsonify({
+                "patient": patient,
+                "assignedCounsellor": assigned_counsellor,
+                "counsellors": counsellors,
+                "appointments": appointments,
+                "latestScreening": _map_screening_row(latest_scr_row) if latest_scr_row else None,
+            })
+
+        if claims["role"] != "counsellor":
+            return _json_err("Counsellor authentication required. Provide Bearer token.", 401)
+        c_row = conn.execute(
+            "SELECT * FROM workspace_users WHERE id = ? AND role = 'counsellor'",
+            (claims["sub"],),
+        ).fetchone()
+        if not c_row:
+            return _json_err("Counsellor not found", 404)
+
+        caseload_raw = _get_counsellor_caseload(conn, claims["sub"])
+        enriched = []
+        for item in caseload_raw:
+            priority, rank = _compute_stepped_priority(item)
+            enriched.append((rank, int((item.get("latestScreening") or {}).get("riskLevel") or 1), {**item, "steppedPriority": priority}))
+        enriched.sort(key=lambda t: (t[0], t[1]), reverse=True)
+        caseload = [t[2] for t in enriched]
+        appointments = _get_appointments_for_user(conn, claims["sub"], "counsellor")
+        return jsonify({
+            "counsellor": _map_user(c_row),
+            "caseload": caseload,
+            "appointments": appointments,
+        })
+
+
+@workspace_bp.route("/api/counsellor/<counsellor_id>/caseload", methods=["GET"])
+@_require_counsellor_auth
+def workspace_counsellor_caseload(counsellor_id: str):
+    claims = request.counsellor_claims  # type: ignore[attr-defined]
+    if claims["sub"] != counsellor_id:
+        return _json_err("You can only view your own caseload.", 403)
+    with portal_db.get_connection() as conn:
+        _ensure_workspace_tables(conn)
+        c_row = conn.execute(
+            "SELECT * FROM workspace_users WHERE id = ? AND role = 'counsellor'",
+            (counsellor_id,),
+        ).fetchone()
+        if not c_row:
+            return _json_err("Counsellor not found", 404)
+        caseload_raw = _get_counsellor_caseload(conn, counsellor_id)
+        enriched = []
+        for item in caseload_raw:
+            _, rank = _compute_stepped_priority(item)
+            enriched.append((rank, int((item.get("latestScreening") or {}).get("riskLevel") or 1), item))
+        enriched.sort(key=lambda t: (t[0], t[1]), reverse=True)
+        return jsonify({
+            "counsellor": _map_user(c_row),
+            "caseload": [t[2] for t in enriched],
+        })

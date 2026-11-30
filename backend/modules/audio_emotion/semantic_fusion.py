@@ -50,14 +50,14 @@ _ALIASES: Dict[str, str] = {
     "surprise": "surprise", "surprised": "surprise",
 }
 
-# Arousal direction of each class, used only by the prosody tie-breaker.
+# Arousal direction of each class. It may break ties only between text-supported negative classes.
 _AROUSAL: Dict[str, float] = {"angry": 1.0, "surprise": 0.8, "anxious": 0.6, "happy": 0.6, "neutral": -0.2, "sad": -1.0}
 
 SEMANTIC_WEIGHT_CLEAR = 0.75        # text weight when its emotion is unambiguous
 SEMANTIC_WEIGHT_AMBIGUOUS = 0.25    # text weight when it is neutral / unclear
 _MAX_TIE_SHIFT = 0.05
 _NEUTRAL_PRIOR = 0.35               # residual neutral mass = prior * (1 - top evidence)
-_HAPPY_DAMP_MAX = 0.65              # max fraction of `happy` removed on fully serious speech
+_HAPPY_DAMP_MAX = 0.85              # max fraction of `happy` removed on fully serious speech
 
 
 class MindCareLabelError(RuntimeError):
@@ -416,7 +416,13 @@ def fuse_semantic_acoustic(
         fused = {k: v / total_now for k, v in fused.items()}
         ranked = sorted(fused.items(), key=lambda kv: -kv[1])
         (a, pa), (b, pb) = ranked[0], ranked[1]
-        if pa - pb < tie_margin:
+        negative_pair = {a, b} <= {"sad", "anxious", "angry"}
+        text_supports_pair = bool(
+            tx6
+            and any(tx6[label] >= 0.15 for label in (a, b))
+            and serious >= 0.20
+        )
+        if pa - pb < tie_margin and negative_pair and text_supports_pair:
             shift = _MAX_TIE_SHIFT * float(np.tanh(arousal / 1.5))
             fused[a] = max(0.0, pa + shift * _AROUSAL[a])
             fused[b] = max(0.0, pb + shift * _AROUSAL[b])

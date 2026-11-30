@@ -44,6 +44,15 @@ export function TopNavbar({
   onTriggerHelpline,
 }: TopNavbarProps) {
   const isCounsellor = authSession.role === 'counsellor';
+  const visibleSections = isCounsellor
+    ? NAV_SECTIONS.filter((section) => section.id === 'report' || section.id === 'support')
+    : NAV_SECTIONS;
+  const sectionLabel = (section: (typeof NAV_SECTIONS)[number]) =>
+    section.id === 'report' && !isCounsellor
+      ? 'My Reflection'
+      : section.id === 'support' && isCounsellor
+        ? 'Counsellor Portal'
+        : section.label;
 
   return (
     <header className="sticky top-0 z-30 bg-[#0B1410]/92 backdrop-blur-md border-b border-[#1E3129] no-print">
@@ -52,7 +61,7 @@ export function TopNavbar({
         <div className="flex items-center gap-3 shrink-0">
           <button
             type="button"
-            onClick={() => onSelectSection('checkin')}
+            onClick={() => onSelectSection(isCounsellor ? 'support' : 'checkin')}
             className="flex items-center gap-2.5 text-left whitespace-nowrap shrink-0 group"
           >
             <span className="w-8 h-8 rounded-xl bg-gradient-to-br from-emerald-600/90 to-teal-800/90 border border-emerald-400/35 flex items-center justify-center shadow-sm">
@@ -74,7 +83,7 @@ export function TopNavbar({
           aria-label="Primary Workspace Sections"
           className="hidden lg:flex items-center gap-5 text-xs xl:text-sm font-medium"
         >
-          {NAV_SECTIONS.map((sec) => {
+          {visibleSections.map((sec) => {
             const Icon = sec.icon;
             const active = activeSection === sec.id;
             return (
@@ -89,7 +98,7 @@ export function TopNavbar({
                 }`}
               >
                 <Icon className={`w-3.5 h-3.5 ${active ? 'text-emerald-400' : 'text-[#7E9488]'}`} />
-                <span>{sec.id === 'report' && !isCounsellor ? 'My Reflection' : sec.label}</span>
+                <span>{sectionLabel(sec)}</span>
               </button>
             );
           })}
@@ -145,7 +154,7 @@ export function TopNavbar({
 
       {/* Tablet / Mobile Primary Section Tabs */}
       <div className="lg:hidden border-t border-[#1E3129] px-4 py-2 flex items-center gap-2 overflow-x-auto">
-        {NAV_SECTIONS.map((sec) => {
+        {visibleSections.map((sec) => {
           const Icon = sec.icon;
           const active = activeSection === sec.id;
           return (
@@ -160,7 +169,7 @@ export function TopNavbar({
               }`}
             >
               <Icon className="w-3.5 h-3.5" />
-              <span>{sec.id === 'report' && !isCounsellor ? 'My Reflection' : sec.label}</span>
+              <span>{sectionLabel(sec)}</span>
             </button>
           );
         })}

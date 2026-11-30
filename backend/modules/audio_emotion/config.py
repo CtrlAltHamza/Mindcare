@@ -6,10 +6,11 @@ v4 CHANGES
 * Language routing prefers per-language SER checkpoints. When a non-English checkpoint is unavailable,
   the public predictor falls back to cached English SER plus acoustic prosody instead of failing.
 * Browser microphone formats (webm/opus, m4a, aac, mp4) are accepted; decoding falls back to ffmpeg.
-* Quality gate thresholds now judge the RAW recording and only reject truly silent/empty clips: quiet mics are
-  rescued by loudness normalisation instead of being "skipped" (and previously reported as neutral!).
+* Quality gates judge the RAW recording for voiced-speech duration, voice fraction and SNR; accepted quiet mics are
+  rescued by loudness normalisation instead of being skipped.
 """
 import os
+from ..fusion.calibration import bounded_temperature
 
 # ── Urdu SER ──────────────────────────────────────────────────────────────────
 # UNVERIFIED hub id (kept from your config). Always check its id2label with model_status()/debug.
@@ -65,12 +66,16 @@ FIXED_FEATURE_SECONDS = float(os.environ.get("MINDCARE_AUDIO_FIXED_SEC", "3.0"))
 LOW_ENERGY_RMS_THRESHOLD = float(os.environ.get("MINDCARE_LOW_ENERGY_RMS", "0.002"))   # about -54 dBFS = near silence
 MAX_CLIPPING_RATIO = float(os.environ.get("MINDCARE_MAX_CLIPPING_RATIO", "0.05"))
 WARN_CLIPPING_RATIO = float(os.environ.get("MINDCARE_WARN_CLIPPING_RATIO", "0.005"))
+MIN_VOICED_SPEECH_SEC = float(os.environ.get("MINDCARE_AUDIO_MIN_VOICED_SEC", "0.25"))
+MIN_VOICED_SPEECH_RATIO = float(os.environ.get("MINDCARE_AUDIO_MIN_VOICED_RATIO", "0.05"))
+MIN_AUDIO_SNR_DB = float(os.environ.get("MINDCARE_AUDIO_MIN_SNR_DB", "3.0"))
+ASR_MIN_CONFIDENCE = float(os.environ.get("MINDCARE_AUDIO_ASR_MIN_CONFIDENCE", "0.45"))
 
 # ── Windowed analysis ─────────────────────────────────────────────────────────
 AUDIO_WINDOW_SEC = float(os.environ.get("MINDCARE_AUDIO_WINDOW_SEC", "3.0"))
 AUDIO_WINDOW_STRIDE_SEC = float(os.environ.get("MINDCARE_AUDIO_WINDOW_STRIDE_SEC", "1.5"))
 AUDIO_MIN_WINDOW_SEC = float(os.environ.get("MINDCARE_AUDIO_MIN_WINDOW_SEC", "0.75"))
-EMOTION_TEMPERATURE = float(os.environ.get("MINDCARE_AUDIO_TEMP", "1.0"))
+EMOTION_TEMPERATURE = bounded_temperature(os.environ.get("MINDCARE_AUDIO_TEMP", "1.0"))
 
 DIAGNOSTIC_DISCLAIMER = (
     "This is an AI-observed VOCAL EMOTION indicator based on acoustic patterns, not a mental-health diagnosis. "
