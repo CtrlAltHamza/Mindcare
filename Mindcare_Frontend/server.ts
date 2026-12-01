@@ -108,7 +108,7 @@ function signToken(claims: TokenInput): string {
     iat: issuedAt,
     exp: issuedAt + 12 * 3600,
     verified,
-    verification_status: claims.verification_status || (verified ? 'verified' : 'pending'),
+    verification_status: claims.verification_status || (verified ? 'verified' : 'unverified'),
   };
   const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
   const sig = crypto.createHmac('sha256', AUTH_SECRET).update(encoded).digest('base64url');
@@ -195,13 +195,40 @@ function requireVerifiedUser(
     res.status(401).json({ error: 'Sign in is required.' });
     return;
   }
-  if (claims.verified !== true || claims.verification_status !== 'verified') {
+  if (!isVerifiedClaims(claims)) {
     res.status(403).json({ error: 'Account verification is pending.' });
     return;
   }
   (req as any).authClaims = claims;
   next();
 }
+
+function isVerifiedClaims(claims: TokenClaims): boolean {
+  return claims.verified === true && claims.verification_status === 'verified';
+}
+
+// Verification is NOT enforced today: every issued token is `verified: false` /
+// `verification_status: 'unverified'`, and login flows must keep working. Set
+// MINDCARE_REQUIRE_VERIFIED=1 once a verification step exists and every authenticated
+// /api route (except sign-in/enrolment, status and health) will reject unverified tokens.
+const VERIFICATION_EXEMPT_PATHS = new Set([
+  '/api/health',
+  '/api/v1/auth/status',
+  '/api/v1/auth/student-login',
+  '/api/v1/auth/student-enroll',
+  '/api/v1/auth/counsellor-login',
+]);
+
+app.use('/api', (req, res, next) => {
+  if (process.env.MINDCARE_REQUIRE_VERIFIED !== '1' || req.method === 'OPTIONS') return next();
+  if (VERIFICATION_EXEMPT_PATHS.has(req.originalUrl.split('?')[0])) return next();
+  const claims = extractAuthClaims(req);
+  if (claims && !isVerifiedClaims(claims)) {
+    res.status(403).json({ error: 'Account verification is pending.' });
+    return;
+  }
+  next();
+});
 
 function requirePatientScope(
   getPatientId: (req: express.Request) => unknown,
@@ -653,9 +680,12 @@ app.get('/api/bootstrap', (_req, res) => {
     const counsellorRow = db.prepare("SELECT * FROM users WHERE id = ? AND role = 'counsellor'").get(claims.sub) as any;
     if (!counsellorRow) return res.status(401).json({ error: 'Counsellor account is no longer available.' });
     res.json({
-      // Counsellors can open any student's report, whether or not it was
-      // assigned to them or forwarded by the student.
-      patients: getCounsellorCaseload('all').map((item) => item.patient),
+      // A counsellor's bootstrap lists ONLY their assigned students. The workspace, analyze,
+      // caseload and portal endpoints all enforce assignment, so listing anyone else here only
+      // produced 403 errors (and exposed unassigned students' names).
+      patients: getCounsellorCaseload(claims.sub)
+        .filter((item) => item.patient.assignedCounsellorId === claims.sub)
+        .map((item) => item.patient),
       counsellors: [mapUserRow(counsellorRow)],
     });
   } catch (err: any) {

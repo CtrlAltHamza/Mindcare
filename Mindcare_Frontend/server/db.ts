@@ -14,8 +14,9 @@ import type {
   WellnessTrackLog,
 } from '../src/types/mindcare.ts';
 
-const DB_PATH = process.env.MINDCARE_DB_PATH
-  ? path.resolve(process.env.MINDCARE_DB_PATH)
+const configuredDbPath = process.env.MINDCARE_DB_PATH?.trim();
+const DB_PATH = configuredDbPath
+  ? path.resolve(configuredDbPath)
   : path.resolve(process.cwd(), 'mindcare.db');
 
 export const db = new Database(DB_PATH);

@@ -50,18 +50,17 @@ import type {
   UserProfile,
   WellnessTrackLog,
 } from './types/mindcare';
+import {
+  counsellorLandingPath,
+  isAppDeepLink,
+  isCounsellorSection,
+  sectionForPath,
+  studentLandingPath,
+} from './utils/routing';
 
 function readInitialPath(): string {
   if (typeof window === 'undefined') return '/';
   return window.location.pathname || '/';
-}
-
-function sectionForPath(path: string): MainSectionId {
-  if (path.startsWith('/counsellor')) return 'support';
-  const section = path.split('/')[1];
-  return section === 'report' || section === 'sanctuary' || section === 'support' || section === 'checkin'
-    ? section
-    : 'checkin';
 }
 
 const DEFAULT_STUDENT_SESSION: AuthSession = {
@@ -75,6 +74,10 @@ const DEFAULT_STUDENT_SESSION: AuthSession = {
 
 export default function App() {
   const [routePath, setRoutePath] = useState<string>(readInitialPath);
+  // A page the user opened directly (e.g. /report) before signing in; honoured once after login.
+  const pendingPathRef = useRef<string | null>(
+    isAppDeepLink(readInitialPath()) ? readInitialPath() : null
+  );
   const [authSession, setAuthSession] = useState<AuthSession>(DEFAULT_STUDENT_SESSION);
   const [roleModalOpen, setRoleModalOpen] = useState(true);
   const [moodCheckinOpen, setMoodCheckinOpen] = useState(false);
@@ -100,6 +103,8 @@ export default function App() {
   const [screenings, setScreenings] = useState<ScreeningRecord[]>([]);
   const [selectedScreeningId, setSelectedScreeningId] = useState<string | null>(null);
   const selectedScreeningIdRef = useRef(selectedScreeningId);
+  // Monotonic id of the latest student-workspace request: a slow, older response must never overwrite a newer one.
+  const workspaceRequestRef = useRef(0);
   const [assessments, setAssessments] = useState<AssessmentRecord[]>([]);
   const [medications, setMedications] = useState<MedicationRecord[]>([]);
   const [therapyPlans, setTherapyPlans] = useState<TherapyPlan[]>([]);
@@ -112,6 +117,7 @@ export default function App() {
   const [crisisAutoTriggered, setCrisisAutoTriggered] = useState(false);
   const [crisisMatchedMarkers, setCrisisMatchedMarkers] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
+  const [bootstrapLoaded, setBootstrapLoaded] = useState(false);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
 
   const navigatePath = useCallback((nextPath: string) => {
@@ -156,10 +162,16 @@ export default function App() {
       if (data.counsellors?.length && !data.counsellors.some((c: UserProfile) => c.id === activeCounsellorId)) {
         setActiveCounsellorId(data.counsellors[0].id);
       }
+      // A counsellor with no assigned students has nothing to fetch: stop the "loading" state so the
+      // report view can say so instead of spinning forever.
+      if (authSession.role === 'counsellor' && !(data.patients?.length)) setLoading(false);
     } catch (error) {
       setWorkspaceError(error instanceof Error ? error.message : 'Could not load the local workspace.');
+      setLoading(false);
+    } finally {
+      setBootstrapLoaded(true);
     }
-  }, [activeCounsellorId, activePatientId, authSession.token]);
+  }, [activeCounsellorId, activePatientId, authSession.role, authSession.token]);
 
   const loadPatientWorkspace = useCallback(async (pid: string) => {
     if (!pid || !authSession.token) {
@@ -168,11 +180,13 @@ export default function App() {
     }
     setLoading(true);
     setWorkspaceError(null);
+    const requestId = ++workspaceRequestRef.current;
     try {
       const res = await fetch(`/api/patient/${pid}/workspace`, {
         headers: { Authorization: `Bearer ${authSession.token}` },
       });
       const data = await res.json().catch(() => ({}));
+      if (requestId !== workspaceRequestRef.current) return;         // superseded by a newer request
       if (!res.ok) throw new Error(data.error || 'Could not load this student workspace.');
       if (!data.patient) throw new Error('The local API returned no student profile.');
       setPatient(data.patient);
@@ -195,10 +209,11 @@ export default function App() {
       setChatMessages(data.chatMessages || []);
       setWellnessLogs(data.wellnessLogs || []);
     } catch (error) {
+      if (requestId !== workspaceRequestRef.current) return;
       setPatient(null);
       setWorkspaceError(error instanceof Error ? error.message : 'Could not load this student workspace.');
     } finally {
-      setLoading(false);
+      if (requestId === workspaceRequestRef.current) setLoading(false);
     }
   }, [authSession.token]);
 
@@ -206,18 +221,27 @@ export default function App() {
     loadBootstrap();
   }, [loadBootstrap]);
 
+  // Students load their own workspace whenever the active record changes.
   useEffect(() => {
-    loadPatientWorkspace(activePatientId);
-  }, [activePatientId, loadPatientWorkspace]);
+    if (authSession.role !== 'counsellor') loadPatientWorkspace(activePatientId);
+  }, [activePatientId, authSession.role, loadPatientWorkspace]);
 
-  // Counsellors should always land on a patient's report (whether or not the
-  // student forwarded/assigned it). If nothing is loaded yet, open the first one.
+  // Counsellors load a student's workspace ONLY when they open the report view (the portal needs no
+  // student record, and fetching one there only produced stale-id 403 errors).
   useEffect(() => {
-    if (authSession.role !== 'counsellor' || patient || loading || patients.length === 0) return;
-    const firstId = patients[0].id;
-    if (firstId === activePatientId) void loadPatientWorkspace(firstId);
-    else setActivePatientId(firstId);
-  }, [activePatientId, authSession.role, loadPatientWorkspace, loading, patient, patients]);
+    if (authSession.role !== 'counsellor' || activeSection !== 'report' || !activePatientId) return;
+    void loadPatientWorkspace(activePatientId);
+  }, [activePatientId, activeSection, authSession.role, loadPatientWorkspace]);
+
+  // Route guard: a counsellor session may only use the report view and the counsellor portal.
+  useEffect(() => {
+    if (authSession.role !== 'counsellor' || !authSession.token) return;
+    if (!isCounsellorSection(activeSection)) {
+      setActiveSection('support');
+      setSupportSubTab('counsellor_portal');
+      navigatePath('/counsellor/portal');
+    }
+  }, [activeSection, authSession.role, authSession.token, navigatePath]);
 
   const handleSelectSection = useCallback(
     (section: MainSectionId) => {
@@ -227,10 +251,9 @@ export default function App() {
           setSupportSubTab('counsellor_portal');
           navigatePath('/counsellor/portal');
         } else {
+          // The report-view effect loads the selected student; loading here with a possibly stale
+          // activePatientId could race it and show the wrong student.
           navigatePath('/report');
-          if (!patient && activePatientId) {
-            void loadPatientWorkspace(activePatientId);
-          }
         }
         setActiveSection(section);
         return;
@@ -245,6 +268,7 @@ export default function App() {
   );
 
   const clearWorkspace = () => {
+    workspaceRequestRef.current += 1;               // invalidate any in-flight workspace request
     setPatients([]);
     setCounsellors([]);
     setPatient(null);
@@ -259,31 +283,44 @@ export default function App() {
     setWellnessLogs([]);
     setWorkspaceError(null);
     setLoading(true);
+    setBootstrapLoaded(false);
   };
 
   const handleStudentAuthenticated = (session: AuthSession, selectedProfile: UserProfile) => {
+    const landing = studentLandingPath(pendingPathRef.current);
+    pendingPathRef.current = null;
     clearWorkspace();
     setAuthSession(session);
     setActivePatientId(selectedProfile.id);
-    setActiveSection('checkin');
+    setActiveCounsellorId('');
     setRoleModalOpen(false);
-    navigatePath('/checkin');
-    setMoodCheckinOpen(true);
+    setActiveSection(sectionForPath(landing));
+    navigatePath(landing);
+    setMoodCheckinOpen(landing === '/checkin');
   };
 
   const handleCounsellorAuthenticated = (session: AuthSession) => {
+    const landing = counsellorLandingPath(pendingPathRef.current);
+    pendingPathRef.current = null;
     clearWorkspace();
     setAuthSession(session);
-    if (session.userId) setActiveCounsellorId(session.userId);
+    setActivePatientId('');                       // never reuse a stale student id from a previous session
+    setActiveCounsellorId(session.userId || '');
     setRoleModalOpen(false);
-    setActiveSection('support');
-    setSupportSubTab('counsellor_portal');
-    navigatePath('/counsellor/portal');
+    setMoodCheckinOpen(false);
+    const section = sectionForPath(landing);
+    setActiveSection(section);
+    if (section === 'support') setSupportSubTab('counsellor_portal');
+    else setReportSubTab('executive');
+    navigatePath(landing);
   };
 
   const handleLogoutCounsellor = () => {
     clearWorkspace();
     setAuthSession(DEFAULT_STUDENT_SESSION);
+    setActivePatientId('');
+    setActiveCounsellorId('');
+    setMoodCheckinOpen(false);
     setActiveSection('checkin');
     navigatePath('/');
     setRoleModalOpen(true);
@@ -596,6 +633,9 @@ export default function App() {
     </div>
   );
 
+  const showCounsellorPortal = authSession.role === 'counsellor' && activeSection === 'support';
+  const noAssignedStudents = authSession.role === 'counsellor' && bootstrapLoaded && patients.length === 0;
+
   if (routePath.startsWith('/counsellor') && (authSession.role !== 'counsellor' || !authSession.token)) {
     return (
       <RoleGate
@@ -610,6 +650,7 @@ export default function App() {
     return (
       <RoleGate
         initialMode="landing"
+        redirectNotice={pendingPathRef.current ? 'Please sign in to continue to the page you opened.' : undefined}
         onStudentAuthenticated={handleStudentAuthenticated}
         onCounsellorAuthenticated={handleCounsellorAuthenticated}
       />
@@ -657,7 +698,7 @@ export default function App() {
           />
 
           <div className="flex-1 min-w-0 w-full">
-            {workspaceError && (
+            {workspaceError && !showCounsellorPortal && (
               <div
                 role="alert"
                 className="mb-4 rounded-xl border border-rose-500/40 bg-rose-950/50 p-4 text-sm text-rose-100"
@@ -675,15 +716,40 @@ export default function App() {
                 </button>
               </div>
             )}
-            {loading && !patient ? (
+            {showCounsellorPortal ? (
+              // The counsellor portal never depends on a loaded student record.
+              activeCounsellor ? (
+                <CounsellorPortal
+                  counsellor={activeCounsellor}
+                  authToken={authSession.token}
+                  onInspectPatientReport={(pid, reportId) => {
+                    if (patient?.id !== pid) setPatient(null);   // don't flash the previously opened student
+                    setActivePatientId(pid);
+                    if (reportId) setSelectedScreeningId(reportId);
+                    setReportSubTab('executive');
+                    handleSelectSection('report');
+                  }}
+                />
+              ) : workspaceError ? (
+                <div role="alert" className="rounded-xl border border-amber-500/40 bg-amber-950/30 p-6 text-sm text-amber-100">
+                  Counsellor profile could not be loaded: {workspaceError}. Retry or sign in again.
+                </div>
+              ) : (
+                <div className="bg-[#101B17]/90 border border-[#1F322A] rounded-2xl p-10 text-center text-sm text-[#9DB1A6]">
+                  Loading counsellor portal...
+                </div>
+              )
+            ) : loading && !patient ? (
               <div className="bg-[#101B17]/90 border border-[#1F322A] rounded-2xl p-10 text-center text-sm text-[#9DB1A6]">
                 Loading MindCare local sanctuary...
               </div>
             ) : !patient ? (
               <div className="bg-[#101B17]/90 border border-[#1F322A] rounded-2xl p-10 text-center text-sm text-[#9DB1A6]">
-                {authSession.token
-                  ? 'Student workspace data is not available yet. Check the message above or retry loading.'
-                  : 'Sign in to load your local workspace.'}
+                {noAssignedStudents
+                  ? 'No students are assigned to you yet, so there is no report to show.'
+                  : authSession.token
+                    ? 'Student workspace data is not available yet. Check the message above or retry loading.'
+                    : 'Sign in to load your local workspace.'}
               </div>
             ) : (
               <>
@@ -764,25 +830,6 @@ export default function App() {
                     autoStartBreathing={autoStartBreathing}
                     onRefreshWorkspace={() => loadPatientWorkspace(patient.id)}
                   />
-                )}
-
-                {activeSection === 'support' && authSession.role === 'counsellor' && (
-                  activeCounsellor ? (
-                    <CounsellorPortal
-                      counsellor={activeCounsellor}
-                      authToken={authSession.token}
-                      onInspectPatientReport={(pid, reportId) => {
-                        setActivePatientId(pid);
-                        if (reportId) setSelectedScreeningId(reportId);
-                        setReportSubTab('executive');
-                        handleSelectSection('report');
-                      }}
-                    />
-                  ) : (
-                    <div role="alert" className="rounded-xl border border-amber-500/40 bg-amber-950/30 p-6 text-sm text-amber-100">
-                      Counsellor profile could not be loaded. Retry the workspace load or sign in again.
-                    </div>
-                  )
                 )}
 
                 {activeSection === 'support' && authSession.role === 'patient' && patient && (

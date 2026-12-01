@@ -90,7 +90,7 @@ def _sign_token(claims: dict) -> str:
         "user_id": str(claims.get("user_id") or subject),
         "verified": verified,
         "verification_status": claims.get(
-            "verification_status", "verified" if verified else "pending"
+            "verification_status", "verified" if verified else "unverified"
         ),
         "iat": issued_at,
         "exp": issued_at + TOKEN_TTL_MS // 1000,
@@ -165,12 +165,25 @@ def _extract_counsellor_claims() -> dict | None:
     return claims if claims and claims.get("role") == "counsellor" else None
 
 
-def _is_verified_user(claims: dict) -> bool:
-    return claims.get("verified") is True and claims.get("verification_status") == "verified"
+def is_verified_user(claims: dict | None) -> bool:
+    """True only for a token that explicitly carries verified=true AND verification_status='verified'.
+
+    Every token issued today is verified=False / 'unverified' (see _sign_token), so nothing passes
+    this check yet. It is the single place to flip when a real verification step exists."""
+    return bool(claims) and claims.get("verified") is True and claims.get("verification_status") == "verified"
+
+
+_is_verified_user = is_verified_user      # backward-compatible private alias
+
+
+def verification_enforced() -> bool:
+    """Opt-in switch (MINDCARE_REQUIRE_VERIFIED=1). OFF by default so existing login flows keep working."""
+    return (os.environ.get("MINDCARE_REQUIRE_VERIFIED") or "").strip() == "1"
 
 
 def require_verified_user(fn):
-    """Future enforcement hook; issued accounts remain pending until verified."""
+    """Route decorator: 401 without a valid token, 403 for an unverified account. Ready to apply to any
+    route once verification is introduced; it is intentionally not applied anywhere yet."""
     @wraps(fn)
     def wrapper(*args, **kwargs):
         claims = _extract_user_claims()
@@ -203,6 +216,8 @@ def _authenticate_workspace_request():
     claims = _extract_user_claims()
     if not claims:
         return _json_err("Sign in is required.", 401)
+    if verification_enforced() and not is_verified_user(claims):
+        return _json_err("Account verification is pending.", 403)
     request.auth_claims = claims  # type: ignore[attr-defined]
     return None
 

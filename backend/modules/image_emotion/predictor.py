@@ -914,7 +914,7 @@ def _normalize_probabilities(probs: dict) -> dict:
         if np.isfinite(numeric):
             values[label] = max(0.0, numeric)
     total = sum(values.values())
-    return {label: value / total for label, value in values.items()} if total > 0 else probs
+    return {label: value / total for label, value in values.items()} if total > 0 else {}
 
 
 def calibrate_probabilities(probs: Optional[dict], temperature: Optional[float] = None) -> Optional[dict]:

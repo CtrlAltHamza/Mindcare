@@ -109,10 +109,10 @@ def compute_av_similarity_if_valid(
     if frames_checked <= 0 or not isinstance(audio_probs, dict):
         return None
     try:
-        visual_reliability = float(vision.get("visual_reliability", 0.0))
+        visual_reliability = float(vision["visual_reliability"]) if "visual_reliability" in vision else None
     except (TypeError, ValueError):
         return None
-    if not np.isfinite(visual_reliability) or visual_reliability <= 0.0:
+    if visual_reliability is not None and (not np.isfinite(visual_reliability) or visual_reliability <= 0.0):
         return None
     vision_probs = vision.get("probabilities")
     try:
@@ -302,7 +302,7 @@ def _evaluate_keyframes(keyframes: list, duration: Optional[float] = None) -> Di
         guard_log.append(guard)
         # Only the predictor's quality-adjusted reliability is eligible for aggregation.
         try:
-            weight = float(prediction.get("visual_reliability", 0.0))
+            weight = float(prediction.get("visual_reliability", frame_confidence))
         except (TypeError, ValueError):
             weight = 0.0
         if not np.isfinite(weight) or weight <= 0.0:
