@@ -3,6 +3,7 @@
 
 import csv
 import os
+import sys
 from pathlib import Path
 
 import joblib
@@ -29,10 +30,20 @@ LABEL_BY_FOLDER = {
 SAMPLE_RATE = 16000
 
 ROOT = Path(__file__).resolve().parents[3]
+BACKEND_DIR = Path(__file__).resolve().parents[2]
+if os.fspath(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, os.fspath(BACKEND_DIR))
+
+
+def _model_paths():
+    from model_paths import ModelPaths
+
+    return ModelPaths()
+
 TEST_MANIFEST = ROOT / "eval" / "datasets" / "manifests" / "audio_urdser_test.csv"
 DATASET_DIR = ROOT / "uploads" / "UrduSER"
 BACKBONE_DIR = ROOT / "models" / "audio"
-OUTPUT_PATH = BACKBONE_DIR / "urdu_ser_probe.joblib"
+OUTPUT_PATH = _model_paths().audio_probe
 
 
 def _path_key(path_str: str) -> str:

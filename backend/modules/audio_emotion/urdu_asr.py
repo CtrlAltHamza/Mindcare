@@ -493,8 +493,16 @@ class UrduASR:
                 self.device = "cpu"
             try:
                 from faster_whisper import WhisperModel
-                local = os.path.abspath(os.path.join("local_models", f"faster-whisper-{self.size}"))
-                use_local = os.path.isdir(local)
+                try:
+                    from backend.model_paths import ModelPaths, is_nonempty_file
+                except ModuleNotFoundError:
+                    from model_paths import ModelPaths, is_nonempty_file
+
+                local = os.fspath(ModelPaths().audio_whisper_dir / f"faster-whisper-{self.size}")
+                use_local = (
+                    is_nonempty_file(os.path.join(local, "config.json"))
+                    and is_nonempty_file(os.path.join(local, "model.bin"))
+                )
                 self.model = WhisperModel(local if use_local else self.size, device=self.device,
                                           compute_type="int8_float16" if self.device == "cuda" else "int8",
                                           download_root=HF_CACHE_DIR, local_files_only=use_local,

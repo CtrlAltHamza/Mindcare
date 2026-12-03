@@ -190,14 +190,21 @@ def _get_mesh_backend():
             from mediapipe.tasks import python as mp_python
             from mediapipe.tasks.python import vision as mp_vision
 
-            repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
-            cache_dir = os.environ.get("MINDCARE_MP_MODEL_CACHE", "./mp_models")
+            try:
+                from backend.model_paths import ModelPaths, is_nonempty_file
+            except ModuleNotFoundError:
+                from model_paths import ModelPaths, is_nonempty_file
+
+            paths = ModelPaths()
+            cache_dir = os.environ.get("MINDCARE_MP_MODEL_CACHE")
             candidates = [
-                os.path.join(cache_dir, "face_landmarker.task"),
-                os.path.join(repo_root, cache_dir, "face_landmarker.task"),
-                os.path.join(repo_root, "mp_models", "face_landmarker.task"),
+                paths.vision_face_landmarker,
             ]
-            model_path = next((os.path.abspath(p) for p in candidates if os.path.isfile(p)), None)
+            if cache_dir:
+                candidates.insert(0, os.path.join(cache_dir, "face_landmarker.task"))
+            elif not os.environ.get("MINDCARE_MODEL_ROOT"):
+                candidates.append(paths.legacy_mp_models / "face_landmarker.task")
+            model_path = next((os.path.abspath(os.fspath(p)) for p in candidates if is_nonempty_file(p)), None)
             if model_path is None:
                 return None
 

@@ -105,3 +105,23 @@ Thumbs.db
 _archive/
 New folder/
 smart_room_sessions/
+
+# Ignore legacy/training model directories (active artifacts live in model_files/)
+/models/
+/artifacts/
+/image_retrain-artifacts/
+/mindcare_outputs/
+/MindCare_Retraining_Artifacts/
+/mindcare_dual_sweep_outputs/
+/mindcare_models_release/
+/onnx_files/
+/_archive/
+/hf_cache/
+.venv/
+__pycache__/
+*.pyc
+
+# Explicitly allow centralized release artifacts
+!model_files/
+!model_files/**
+!.gitattributes

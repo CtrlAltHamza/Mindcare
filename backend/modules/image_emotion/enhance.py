@@ -1,9 +1,6 @@
 """
-modules/image_emotion/enhance.py — Frame and crop enhancement.
-
-Applied BEFORE the quality gate so borderline frames can pass.
-Subtle by design — heavy processing pushes frames out of the
-classifier's training distribution and drops accuracy.
+modules/image_emotion/enhance.py — Optional pre-detection frame enhancement.
+Applies light adjustments only when MINDCARE_ENHANCE=1 so facial features stay natural.
 """
 import cv2
 import numpy as np
@@ -24,7 +21,7 @@ def enhance_frame(
     clahe_enabled: bool = ENHANCE_CLAHE,
     sharpen: bool = ENHANCE_SHARPEN,
 ) -> np.ndarray:
-    """Full-frame pass for detection/quality: optional denoise, CLAHE, brightness lift, mild sharpen."""
+    """Optionally denoise, CLAHE-balance, brighten, or lightly sharpen a full frame."""
     if bgr is None or bgr.size == 0:
         return bgr
     if not ENHANCE_ENABLED:
@@ -54,7 +51,7 @@ def enhance_frame(
 
 
 def enhance_face_crop(bgr: np.ndarray, target_size: int = 160) -> np.ndarray:
-    """Compatibility helper that leaves facial details unchanged."""
+    """Return a copy of the face crop without distorting facial texture."""
     if bgr is None or bgr.size == 0:
         return bgr
     return bgr.copy()

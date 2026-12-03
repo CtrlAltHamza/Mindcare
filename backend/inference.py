@@ -1,4 +1,7 @@
 """
+MindCare turns shared text, sound, and video into descriptive behavioral signals.
+This module keeps each input path separate and combines results only when evidence is usable.
+
 inference.py — MindCare multimodal inference engine (v7).
 
 Sections
@@ -37,15 +40,21 @@ from typing import Any, Callable, Deque, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+try:
+    from backend.model_paths import ModelPaths, is_nonempty_file
+except ModuleNotFoundError:
+    from model_paths import ModelPaths, is_nonempty_file
+
 logger = logging.getLogger("mindcare.inference")
+MODEL_PATHS = ModelPaths()
 
 # ══════════════════════════════════════════════════════════════════════════════
 # 1. CORE
 # ══════════════════════════════════════════════════════════════════════════════
 UPLOAD_DIR = os.path.abspath(os.environ.get("MINDCARE_UPLOAD_DIR", "./uploads"))
 HF_CACHE_DIR = os.environ.get("MINDCARE_HF_CACHE", "./hf_cache")
-MP_MODEL_DIR = os.environ.get("MINDCARE_MP_MODEL_CACHE", "./mp_models")
-FUSION_DIR = os.path.abspath(os.environ.get("MINDCARE_FUSION_DIR", os.path.join("models", "fusion")))
+MP_MODEL_DIR = os.environ.get("MINDCARE_MP_MODEL_CACHE", os.fspath(MODEL_PATHS.root / "vision"))
+FUSION_DIR = os.path.abspath(os.environ.get("MINDCARE_FUSION_DIR", os.fspath(MODEL_PATHS.root / "fusion")))
 
 DIAGNOSTIC_DISCLAIMER = (
     "These are AI-observed signals (facial expression, head pose, vocal prosody, transcript) for "
@@ -408,8 +417,13 @@ def _token_attention_cls():
 
 
 def _candidate_dirs(model_dir: Optional[str]) -> List[str]:
-    here = os.path.dirname(os.path.abspath(__file__))
-    cands = [model_dir, os.environ.get("MINDCARE_MODEL_DIR"), "models", ".", os.path.join(here, "models"), here]
+    cands = [
+        model_dir,
+        os.environ.get("MINDCARE_MODEL_DIR"),
+        os.fspath(MODEL_PATHS.root / "text"),
+    ]
+    if not os.environ.get("MINDCARE_MODEL_ROOT"):
+        cands.append(os.fspath(MODEL_PATHS.legacy_models))
     seen, out = set(), []
     for c in cands:
         if c and os.path.abspath(c) not in seen:
@@ -420,12 +434,12 @@ def _candidate_dirs(model_dir: Optional[str]) -> List[str]:
 
 def _find_dir(model_dir: Optional[str]) -> str:
     for d in _candidate_dirs(model_dir):
-        if all(os.path.isfile(os.path.join(d, f)) for f in (MODEL_FILE, TOKENIZER_FILE, LABELS_FILE)):
+        if all(is_nonempty_file(os.path.join(d, f)) for f in (MODEL_FILE, TOKENIZER_FILE, LABELS_FILE)):
             return os.path.abspath(d)
     searched = ", ".join(os.path.abspath(d) for d in _candidate_dirs(model_dir))
     raise FileNotFoundError(
         f"MindCare text artefacts not found. Need {MODEL_FILE}, {TOKENIZER_FILE}, {LABELS_FILE} in one folder. "
-        f"Searched: {searched}. Set MINDCARE_MODEL_DIR or copy the models/ folder here.")
+        f"Searched: {searched}. Set MINDCARE_MODEL_DIR or place the artifacts in model_files/text.")
 
 
 def load_artifacts(model_dir: Optional[str] = None, force_reload: bool = False) -> dict:
@@ -501,6 +515,9 @@ def _trace(text_input: str, clean: str, ids_row: np.ndarray, emo: np.ndarray, di
 
 
 def predict_batch(texts: List[str]) -> List[Dict]:
+    """Score a group of text entries with the saved model.
+    Each result includes the existing emotion and behavioral-indicator fields.
+    """
     st = load_artifacts()
     cleaned = []
     for t in texts:
@@ -518,6 +535,9 @@ def predict_batch(texts: List[str]) -> List[Dict]:
 
 
 def predict_pipeline(text_input: str) -> Dict:
+    """Return one text entry's existing MindCare screening summary.
+    This keeps the same result shape as the batch prediction route.
+    """
     return predict_batch([text_input])[0]
 
 
@@ -695,8 +715,18 @@ def _containment(a, b) -> float:
 
 
 def _locate_model_file(filename: str, url: str) -> str:
-    for c in (os.path.join(MP_MODEL_DIR, filename), os.path.join(HF_CACHE_DIR, "face_detector", filename),
-              os.path.join("models", filename), filename):
+    central_path = (
+        MODEL_PATHS.vision_face_landmarker if filename == "face_landmarker.task"
+        else MODEL_PATHS.vision_face_detector
+    )
+    candidates = [
+        os.path.join(MP_MODEL_DIR, filename),
+        os.path.join(HF_CACHE_DIR, "face_detector", filename),
+        os.fspath(central_path),
+    ]
+    if not os.environ.get("MINDCARE_MODEL_ROOT") and "MINDCARE_MP_MODEL_CACHE" not in os.environ:
+        candidates.append(os.fspath(MODEL_PATHS.legacy_mp_models / filename))
+    for c in candidates:
         if os.path.isfile(c) and os.path.getsize(c) > 0:
             return os.path.abspath(c)
     os.makedirs(MP_MODEL_DIR, exist_ok=True)
@@ -1140,9 +1170,30 @@ class EmotionClassifier:
             try:
                 import torch
                 from transformers import AutoImageProcessor, AutoModelForImageClassification
-                local = os.path.abspath("./models/face")
-                offline = os.path.isdir(local)
-                target = local if offline else EMOTION_MODEL_ID
+                local_override = os.environ.get("MINDCARE_FACE_MODEL_PATH")
+                local_candidates = [local_override] if local_override else []
+                local_candidates.append(os.fspath(MODEL_PATHS.vision_hf_dir))
+                if not os.environ.get("MINDCARE_MODEL_ROOT"):
+                    local_candidates.extend(
+                        (
+                            os.fspath(MODEL_PATHS.legacy_models / "face"),
+                            os.fspath(MODEL_PATHS.legacy_models / "face_finetuned"),
+                        )
+                    )
+                local = next(
+                    (
+                        candidate for candidate in local_candidates
+                        if candidate
+                        and is_nonempty_file(os.path.join(candidate, "config.json"))
+                        and (
+                            is_nonempty_file(os.path.join(candidate, "model.safetensors"))
+                            or is_nonempty_file(os.path.join(candidate, "pytorch_model.bin"))
+                        )
+                    ),
+                    None,
+                )
+                offline = local is not None
+                target = local if local is not None else EMOTION_MODEL_ID
                 self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
                 self.processor = AutoImageProcessor.from_pretrained(target, cache_dir=HF_CACHE_DIR,
                                                                     local_files_only=offline)
@@ -1820,9 +1871,14 @@ class UrduSpeechEngine:
         self.device = "cpu"
 
     def _local(self, *names) -> Optional[str]:
-        for n in names:
-            p = os.path.abspath(os.path.join("local_models", n))
-            if os.path.isdir(p):
+        candidates = [MODEL_PATHS.audio_whisper_dir]
+        candidates.extend(MODEL_PATHS.audio_whisper_dir.parent / n for n in names)
+        for candidate in candidates:
+            p = os.fspath(candidate)
+            if os.path.isdir(p) and any(
+                is_nonempty_file(os.path.join(p, filename))
+                for filename in ("model.bin", "model.safetensors", "pytorch_model.bin")
+            ):
                 return p
         return None
 
@@ -1955,8 +2011,8 @@ class TextEmbedder:
             self._tried = True
             try:
                 from sentence_transformers import SentenceTransformer
-                loc = os.path.abspath(os.path.join("local_models", EMBEDDER_ID_ENV.split("/")[-1]))
-                off = os.path.isdir(loc)
+                loc = os.fspath(MODEL_PATHS.text_embedder_dir)
+                off = is_nonempty_file(os.path.join(loc, "modules.json"))
                 self._model = SentenceTransformer(loc if off else EMBEDDER_ID_ENV, cache_folder=HF_CACHE_DIR,
                                                   local_files_only=off) if not off else SentenceTransformer(loc)
                 _dim_method = getattr(self._model, "get_embedding_dimension", None) or \
@@ -2016,7 +2072,7 @@ class SERBackend:
         self.source = "wav2vec2_english_ser"              # reported as the result's `model`
 
     def _load_mindcare(self) -> bool:
-        """1st choice: the fine-tuned MindCare 6-class SER (backend/models/urdu_ser_mindcare), loaded fully offline.
+        """1st choice: the fine-tuned MindCare 6-class SER (model_files/audio/urdu_ser_mindcare), loaded fully offline.
         Shares the single fp16 copy held by modules.audio_emotion.model (no duplicate VRAM use). Returns False when the
         folder is absent or its labels do not map 1:1 onto sad/anxious/angry/happy/neutral/surprise -> English fallback."""
         try:
@@ -2044,8 +2100,14 @@ class SERBackend:
             try:
                 import torch
                 from transformers import Wav2Vec2FeatureExtractor, Wav2Vec2ForSequenceClassification
-                loc = os.path.abspath(os.path.join("local_models", self.MODEL_ID.split("/")[-1]))
-                off = os.path.isdir(loc)
+                loc = os.fspath(MODEL_PATHS.audio_english_hf_dir)
+                off = (
+                    is_nonempty_file(os.path.join(loc, "config.json"))
+                    and (
+                        is_nonempty_file(os.path.join(loc, "model.safetensors"))
+                        or is_nonempty_file(os.path.join(loc, "pytorch_model.bin"))
+                    )
+                )
                 tgt = loc if off else self.MODEL_ID
                 self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
                 self.fe = Wav2Vec2FeatureExtractor.from_pretrained(tgt, cache_dir=HF_CACHE_DIR, local_files_only=off)
@@ -2148,7 +2210,7 @@ class FusionRuntime:
             self._tried = True
             self.model, self.meta = None, {}
             mp, wp = os.path.join(self.folder, "fusion_meta.json"), os.path.join(self.folder, "fusion_net.pt")
-            if not (os.path.isfile(mp) and os.path.isfile(wp)):
+            if not (is_nonempty_file(mp) and is_nonempty_file(wp)):
                 self.reason = f"no trained fusion checkpoint in {self.folder} (run train.py)"
                 return
             try:
@@ -2294,6 +2356,9 @@ def _fusion_timeline(wins: List[dict]) -> List[dict]:
 
 def analyze_audio_path(path: str, asset_id: Optional[str] = None, asr: bool = True,
                        include_windows: bool = True, language: Optional[str] = None) -> dict:
+    """Read one audio clip and summarize its words, voice patterns, and quality.
+    The returned signals describe the recording and are not a diagnosis.
+    """
     t0 = time.time()
     wave, sr, duration = load_audio_any(path)
     quality = assess_audio_quality(wave)
@@ -2423,6 +2488,9 @@ def analyze_audio_path(path: str, asset_id: Optional[str] = None, asr: bool = Tr
 
 def analyze_video_multimodal(video_path: str, audio_path: Optional[str] = None, asset_id: Optional[str] = None,
                              asr: bool = True) -> dict:
+    """Review available video and sound together and summarize observable patterns.
+    Missing or low-quality inputs remain marked as unavailable instead of guessed.
+    """
     t0 = time.time()
     from modules.smart_room import SmartRoomSession, extract_audio_track
     from modules.triage_agent import MultimodalTriageAgent

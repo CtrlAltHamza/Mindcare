@@ -1,3 +1,6 @@
+"""This helper checks camera frames for simple guided movement exercises.
+It reports visible movement cues so the app can give the person plain feedback.
+"""
 import cv2
 import numpy as np
 
@@ -16,8 +19,8 @@ _PREV_GRAY = None
 
 def verify_exercise_frame(image_bytes: bytes, exercise: str = "drop_shoulders") -> dict:
     """
-    Verify patient wellness exercises (drop_shoulders, look_away, neck_tilt, deep_breathing)
-    using OpenCV Haar detectors and upper-torso/head geometry (zero external dependencies).
+    Check whether a requested movement cue is visible in one camera frame.
+    The result is exercise feedback, not a medical or diagnostic assessment.
     """
     global _PREV_GRAY
 

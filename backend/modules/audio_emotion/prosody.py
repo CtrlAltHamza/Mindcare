@@ -15,8 +15,8 @@ Computed DIRECTLY on 16 kHz mono audio (no dependency on inference.py, no model 
 
 Z-SCORES use a Pakistani-Urdu conversational-speech baseline, so natural Urdu pitch movement and rhythm are not judged
 against Western norms. !! The shipped baseline numbers are PROVISIONAL PLACEHOLDERS, not measured Pakistani corpus
-statistics. Replace them with values measured on your own Urdu recordings by dropping a JSON file at
-backend/models/prosody_baseline_urdu_pk.json (or point MINDCARE_PROSODY_BASELINE at one):
+statistics. Replace them with values measured on your own Urdu recordings by placing a JSON file at
+model_files/audio/prosody_baseline_urdu_pk.json (or point MINDCARE_PROSODY_BASELINE at one):
     {"name": "urdu_pk_measured", "stats": {"pitch_std_semitones": {"mean": 3.4, "sd": 1.1}, ...}}
 Results carry `baseline_provisional` so the UI / reports can say so.
 
@@ -32,6 +32,10 @@ from typing import Dict, Optional
 import numpy as np
 
 from .config import TARGET_SAMPLE_RATE
+try:
+    from backend.model_paths import ModelPaths
+except ModuleNotFoundError:
+    from model_paths import ModelPaths
 
 logger = logging.getLogger("mindcare.audio_emotion.prosody")
 
@@ -52,8 +56,7 @@ _DEFAULT_BASELINE = {
         "dynamic_range_db": (16.0, 5.0),
     },
 }
-_BASELINE_FILE = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "models", "prosody_baseline_urdu_pk.json")
+_BASELINE_FILE = os.fspath(ModelPaths().audio_prosody_baseline)
 
 # Relative weight of each z-score in the arousal composite (used by the emotion tie-breaker). Sign: +z = more aroused.
 _AROUSAL_WEIGHTS = {"pitch_std_semitones": 0.30, "speech_rate_wps": 0.25, "pause_ratio": -0.20,

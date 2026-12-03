@@ -10,12 +10,18 @@ Order of decisions (do not reorder — safety first):
   6. CLINICAL CROSS-MODAL SYNTHESIS: compare visual behavioral indicators against text/audio states for concordance or masking.
 """
 import os
+import logging
 from typing import Dict, List, Optional
 
 import numpy as np
 
 from .labels import COMMON
+try:
+    from backend.model_paths import ModelPaths, is_nonempty_file
+except ModuleNotFoundError:
+    from model_paths import ModelPaths, is_nonempty_file
 
+logger = logging.getLogger(__name__)
 MODS = ["text", "vision", "audio"]                      # must match ml/fusion/stack.py
 PRIOR_WEIGHT = {"text": 1.0, "vision": 0.7, "audio": 0.9}   # fallback prior: facial expression is weaker evidence of inner state
 
@@ -31,13 +37,15 @@ class LateFusion:
     def __init__(self, stacker_path: Optional[str] = None, abstain_threshold: float = 0.40):
         self.threshold = abstain_threshold
         self.stacker = None
-        if stacker_path and os.path.isfile(stacker_path):
+        candidate = stacker_path or os.fspath(ModelPaths().fusion_stacker)
+        if is_nonempty_file(candidate):
             try:
                 import joblib
-                d = joblib.load(stacker_path)
+                d = joblib.load(candidate)
                 if sorted(d["labels"]) == sorted(COMMON) and d.get("modalities") == MODS:
                     self.stacker = d
-            except Exception:
+            except Exception as exc:
+                logger.warning("Skipping unusable optional fusion stacker at %s: %s", candidate, exc)
                 self.stacker = None
 
     def _features(self, modal: Dict[str, Optional[np.ndarray]]) -> np.ndarray:

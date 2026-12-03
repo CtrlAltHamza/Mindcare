@@ -1,4 +1,7 @@
 """
+This module reads a voice recording and reports speech and sound patterns.
+It also keeps the existing prediction responses for the Flask routes.
+
 modules/audio_emotion/predictor.py — Public interface for MODULE C (Urdu-aware speech analysis).
 
 PIPELINE
@@ -23,7 +26,7 @@ import numpy as np
 
 from ..fusion.calibration import temperature_scale_probabilities
 from .config import (ASR_MIN_CONFIDENCE, AUDIO_MIN_WINDOW_SEC, AUDIO_WINDOW_SEC, AUDIO_WINDOW_STRIDE_SEC,
-                     DIAGNOSTIC_DISCLAIMER, TARGET_SAMPLE_RATE)
+                     DIAGNOSTIC_DISCLAIMER, ENGLISH_SER_LOCAL_DIR, TARGET_SAMPLE_RATE, URDU_SER_PROBE_PATH)
 from .language import resolve_language
 from .model import (_get_cached_model, classify_waveform, debug_neural, get_model, mindcare_ser_ready, model_status)
 from .preprocessing import (AudioValidationError, decode_audio_bytes, describe_audio, load_audio_from_path,
@@ -33,11 +36,16 @@ from .prosody import (extract_temporal_prosody, extract_utterance_prosody, get_b
 from .waveform_tone import classify_waveform_tone
 
 logger = logging.getLogger("mindcare.audio_emotion.predictor")
+try:
+    from backend.model_paths import ModelPaths, is_nonempty_file
+except ModuleNotFoundError:
+    from model_paths import ModelPaths, is_nonempty_file
+
 _asr_installed = False
 _urdu_probe_state = None
 _urdu_probe_error = None
 _urdu_probe_lock = threading.Lock()
-_URDU_PROBE_PATH = Path(__file__).resolve().parents[3] / "models" / "audio" / "urdu_ser_probe.joblib"
+_URDU_PROBE_PATH = URDU_SER_PROBE_PATH
 
 
 def _install_urdu_asr() -> None:
@@ -122,7 +130,9 @@ def _empty_audio_clinical_indicators() -> dict:
 
 
 def compute_audio_clinical_indicators(result: dict) -> dict:
-    """Derive descriptive, non-diagnostic behavioral indicators from extracted audio features."""
+    """Describe voice patterns such as pitch changes, pauses, and speaking pace.
+    These observations are not a medical diagnosis or a measure of personal risk.
+    """
     indicators = _empty_audio_clinical_indicators()
     if not isinstance(result, dict):
         return indicators
@@ -271,21 +281,34 @@ def _load_urdu_probe():
     global _urdu_probe_state, _urdu_probe_error
     if _urdu_probe_state is not None:
         return _urdu_probe_state
-    if _urdu_probe_error is not None or not _URDU_PROBE_PATH.is_file():
+    if _urdu_probe_error is not None or not is_nonempty_file(_URDU_PROBE_PATH):
         return None
     with _urdu_probe_lock:
         if _urdu_probe_state is not None:
             return _urdu_probe_state
-        if _urdu_probe_error is not None or not _URDU_PROBE_PATH.is_file():
+        if _urdu_probe_error is not None or not is_nonempty_file(_URDU_PROBE_PATH):
             return None
         try:
             import joblib
             from .train_urdu_ser import load_backbone
 
             payload = joblib.load(_URDU_PROBE_PATH)
-            backbone_dir = Path(payload.get("backbone_dir", "./models/audio"))
-            if not backbone_dir.is_absolute():
-                backbone_dir = Path(__file__).resolve().parents[3] / backbone_dir
+            backbone_dir = Path(ENGLISH_SER_LOCAL_DIR).expanduser().resolve()
+            has_backbone = is_nonempty_file(backbone_dir / "config.json") and (
+                is_nonempty_file(backbone_dir / "model.safetensors")
+                or is_nonempty_file(backbone_dir / "pytorch_model.bin")
+            )
+            legacy_backbone = payload.get("backbone_dir")
+            if not has_backbone and legacy_backbone:
+                legacy_backbone = Path(legacy_backbone).expanduser()
+                if not legacy_backbone.is_absolute():
+                    legacy_backbone = ModelPaths().legacy_models.parent / legacy_backbone
+                if is_nonempty_file(legacy_backbone / "config.json") and (
+                    is_nonempty_file(legacy_backbone / "model.safetensors")
+                    or is_nonempty_file(legacy_backbone / "pytorch_model.bin")
+                ):
+                    backbone_dir = legacy_backbone.resolve()
+                    logger.warning("Using probe-recorded legacy audio backbone at %s", backbone_dir)
             backbone = load_backbone(backbone_dir, device="cpu")
             _urdu_probe_state = {**payload, "backbone": backbone}
             logger.info("Loaded local Urdu SER probe from %s", _URDU_PROBE_PATH)
@@ -411,6 +434,9 @@ def _core(wave16k: np.ndarray, language: Optional[str], meta: Optional[dict] = N
 
 
 def predict_waveform(waveform: np.ndarray, sr: int = TARGET_SAMPLE_RATE, language: Optional[str] = None) -> dict:
+    """Analyze audio samples already loaded into memory and report voice patterns.
+    The response keeps the established keys used by the app.
+    """
     try:
         if sr != TARGET_SAMPLE_RATE:
             import librosa
@@ -473,7 +499,9 @@ def _fuse_mental_state(base: dict, ling: Optional[dict]) -> dict:
 
 
 def predict_bytes(raw_bytes: bytes, filename_hint: str = "audio.wav", language: Optional[str] = None, debug: bool = False) -> dict:
-    """Full analysis of an uploaded / browser-recorded clip. See module docstring for the pipeline."""
+    """Analyze an uploaded or recorded voice clip and return its existing result structure.
+    Unreadable or unsupported audio is reported as unavailable, not labeled neutral.
+    """
     try:
         wave, meta = decode_audio_bytes(raw_bytes, filename_hint)
         res = _core(wave, language, meta, debug)

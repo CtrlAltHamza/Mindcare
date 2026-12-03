@@ -54,6 +54,13 @@ POSE_LANDMARK_LEFT_HIP = 23
 POSE_LANDMARK_RIGHT_HIP = 24
 
 _MODEL_CACHE_DIR = os.environ.get("MINDCARE_MP_MODEL_CACHE", "./mp_models")
+try:
+    from backend.model_paths import ModelPaths
+except ModuleNotFoundError:
+    from model_paths import ModelPaths
+
+if "MINDCARE_MP_MODEL_CACHE" not in os.environ:
+    _MODEL_CACHE_DIR = os.fspath(ModelPaths().root / "vision")
 
 _FACE_MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/face_detector/"
@@ -73,6 +80,10 @@ def _ensure_model_file(url: str, filename: str) -> str:
     local_path = os.path.join(_MODEL_CACHE_DIR, filename)
     if os.path.exists(local_path) and os.path.getsize(local_path) > 0:
         return local_path
+    if not os.environ.get("MINDCARE_MODEL_ROOT") and "MINDCARE_MP_MODEL_CACHE" not in os.environ:
+        legacy_path = ModelPaths().legacy_mp_models / filename
+        if legacy_path.is_file() and legacy_path.stat().st_size > 0:
+            return os.fspath(legacy_path)
     logger.info("Downloading MediaPipe Tasks model '%s' (one-time, a few MB)...", filename)
     try:
         urllib.request.urlretrieve(url, local_path)

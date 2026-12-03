@@ -20,7 +20,15 @@ from modules.video_emotion import compute_av_similarity_if_valid
 # 1. Configuration (Matches MindCare 6-Class Clinical Space & RTX 3060)
 # ---------------------------------------------------------------------------
 CLASSES_6 = ["sad", "anxious", "angry", "happy", "neutral", "surprise"]
-LOCAL_URDU_SER_DIR = r"E:\mindcare\models\urdu_ser_mindcare"
+try:
+    from backend.model_paths import ModelPaths, is_nonempty_file
+except ModuleNotFoundError:
+    from model_paths import ModelPaths, is_nonempty_file
+
+LOCAL_URDU_SER_DIR = os.environ.get(
+    "MINDCARE_URDU_SER_MINDCARE_DIR",
+    os.fspath(ModelPaths().audio_urdu_hf_dir),
+)
 FALLBACK_SER_ID = "ehcalabres/wav2vec2-lg-xlsr-en-speech-emotion-recognition"
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 _SER_CACHE: Dict[Tuple[str, str], Tuple[object, object]] = {}
@@ -118,8 +126,23 @@ def separate_video_channels(
 # ---------------------------------------------------------------------------
 class UrduAudioEmotionEngine:
     def __init__(self, model_dir: str = LOCAL_URDU_SER_DIR):
-        src = model_dir if os.path.isdir(model_dir) else FALLBACK_SER_ID
-        local_only = os.path.isdir(model_dir)
+        def has_hf_weights(path: str) -> bool:
+            return is_nonempty_file(os.path.join(path, "config.json")) and (
+                is_nonempty_file(os.path.join(path, "model.safetensors"))
+                or is_nonempty_file(os.path.join(path, "pytorch_model.bin"))
+            )
+
+        if (
+            not os.environ.get("MINDCARE_MODEL_ROOT")
+            and "MINDCARE_URDU_SER_MINDCARE_DIR" not in os.environ
+            and not has_hf_weights(model_dir)
+            and model_dir == LOCAL_URDU_SER_DIR
+        ):
+            legacy_dir = os.fspath(ModelPaths().legacy_models / "urdu_ser_mindcare")
+            if has_hf_weights(legacy_dir):
+                model_dir = legacy_dir
+        local_only = has_hf_weights(model_dir)
+        src = model_dir if local_only else FALLBACK_SER_ID
         key = (os.path.abspath(src) if local_only else src, DEVICE)
         with _SER_CACHE_LOCK:
             cached = _SER_CACHE.get(key)
@@ -251,7 +274,7 @@ def evaluate_visual_keyframes(keyframes_rgb: List[np.ndarray]) -> Dict[str, obje
             "diagnostics": [],
         }
 
-    backend_dir = r"E:\mindcare\backend"
+    backend_dir = os.path.dirname(os.path.abspath(__file__))
     if os.path.isdir(backend_dir) and backend_dir not in sys.path:
         sys.path.insert(0, backend_dir)
 

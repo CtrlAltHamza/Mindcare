@@ -128,6 +128,14 @@ def _cached_sentence_model_path() -> Path:
     configured = Path(os.environ.get("MINDCARE_HF_CACHE", "hf_cache"))
     cache_dirs = [configured if configured.is_absolute() else Path.cwd() / configured, root / configured]
     cache_dirs.append(root / "hf_cache")
+    try:
+        from backend.model_paths import ModelPaths, is_nonempty_file
+    except ModuleNotFoundError:
+        from model_paths import ModelPaths, is_nonempty_file
+
+    release_dir = ModelPaths().text_embedder_dir
+    if is_nonempty_file(release_dir / "modules.json"):
+        return release_dir
     for repo in ("models--sentence-transformers--paraphrase-multilingual-MiniLM-L12-v2",
                  "models--BAAI--bge-small-en-v1.5"):
         for cache_dir in dict.fromkeys(cache_dirs):

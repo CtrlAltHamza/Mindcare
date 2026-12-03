@@ -747,6 +747,8 @@ def _predict_from_bgr(image_bgr: np.ndarray, debug: bool = False) -> Dict:
         "num_faces": len(entries),
         "faces": faces_pub,
         "attention_regions": raw.get("attention_regions"),
+        "model_agreement": raw.get("model_agreement"),
+        "ensemble_models": raw.get("ensemble_models"),
         "probabilities": probs,
         "emotion_distribution": probs,
         "dominant_emotion": None if below_floor else raw["emotion"],

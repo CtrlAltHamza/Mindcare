@@ -53,16 +53,40 @@ class LocalCrossEncoder:
             from transformers import AutoModelForSequenceClassification, AutoTokenizer
         except ImportError as exc:
             raise RuntimeError("Cross-encoder reranking requires the optional 'transformers' package.") from exc
-        self._tokenizer = AutoTokenizer.from_pretrained(self.model_name, local_files_only=True)
+        try:
+            from backend.model_paths import ModelPaths, is_nonempty_file
+        except ModuleNotFoundError:
+            from model_paths import ModelPaths, is_nonempty_file
+
+        release_dir = ModelPaths().text_reranker_dir
+        release_available = (
+            "MINDCARE_RERANKER_MODEL" not in os.environ
+            and self.model_name == "BAAI/bge-reranker-base"
+            and is_nonempty_file(release_dir / "config.json")
+            and any(
+                is_nonempty_file(release_dir / name)
+                for name in ("model.safetensors", "pytorch_model.bin")
+            )
+            and any(
+                is_nonempty_file(release_dir / name)
+                for name in ("tokenizer.json", "vocab.txt", "spiece.model")
+            )
+        )
+        source = os.fspath(release_dir) if release_available else self.model_name
+        self._tokenizer = AutoTokenizer.from_pretrained(source, local_files_only=True)
         self._model = AutoModelForSequenceClassification.from_pretrained(
-            self.model_name, local_files_only=True
+            source, local_files_only=True
         ).to("cpu")
         self._model.eval()
 
     def __call__(self, query: str, candidates: List[Dict]) -> List[Dict]:
         if not candidates:
             return []
-        self._load()
+        try:
+            self._load()
+        except (OSError, RuntimeError, ValueError) as exc:
+            logger.warning("Optional local cross-encoder unavailable; preserving retrieval order: %s", exc)
+            return candidates
         import torch
 
         encoded = self._tokenizer(

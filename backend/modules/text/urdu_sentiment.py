@@ -24,6 +24,10 @@ from typing import Dict, List, Optional, Tuple, Any
 import numpy as np
 
 from ..fusion.calibration import bounded_temperature
+try:
+    from backend.model_paths import ModelPaths, is_nonempty_file
+except ModuleNotFoundError:
+    from model_paths import ModelPaths, is_nonempty_file
 
 logger = logging.getLogger("mindcare.text.urdu_sentiment")
 
@@ -53,13 +57,17 @@ def _get_xlmr_urdu() -> Optional[Dict[str, Any]]:
 
         candidates = [
             os.environ.get("MINDCARE_URDU_XLMR_DIR"),
-            os.path.join(os.getcwd(), "models", "text_xlmr"),
-            os.path.join(os.getcwd(), "..", "models", "text_xlmr"),
-            os.path.join(os.path.dirname(__file__), "..", "..", "..", "models", "text_xlmr"),
+            os.fspath(ModelPaths().text_xlmr_dir),
         ]
+        if not os.environ.get("MINDCARE_MODEL_ROOT"):
+            candidates.append(os.fspath(ModelPaths().legacy_models / "text_xlmr"))
         model_dir = next(
             (os.path.abspath(path) for path in candidates
-             if path and os.path.isfile(os.path.join(path, "config.json"))),
+             if path and is_nonempty_file(os.path.join(path, "config.json"))
+             and (
+                 is_nonempty_file(os.path.join(path, "model.safetensors"))
+                 or is_nonempty_file(os.path.join(path, "pytorch_model.bin"))
+             )),
             None,
         )
         if model_dir:

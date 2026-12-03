@@ -43,8 +43,8 @@ def get_predictor() -> MindCarePredictor:
             logger.exception("Failed to load MindCarePredictor")
             raise RuntimeError(
                 f"Text model failed to load from '{TEXT_MODELS_DIR}': {exc}. "
-                "Ensure metadata.json, vocab.json, and the .pt/.pkl checkpoints "
-                "produced by mindcare_train.ipynb are present in that directory."
+                "Check for non-empty runtime artifacts in model_files/text/ or set "
+                "MINDCARE_TEXT_MODELS_DIR to a compatible artifact directory."
             ) from exc
 
     return _predictor

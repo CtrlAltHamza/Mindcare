@@ -10,25 +10,66 @@ v4 CHANGES
   rescued by loudness normalisation instead of being skipped.
 """
 import os
+from pathlib import Path
 from ..fusion.calibration import bounded_temperature
+
+try:
+    from backend.model_paths import ModelPaths
+except ModuleNotFoundError:
+    from model_paths import ModelPaths
+
+# Repository root & centralized release folder (<repo_root>/model_files)
+REPO_ROOT = Path(__file__).resolve().parents[3]
+MODEL_FILES_ROOT = ModelPaths().root
+AUDIO_MODEL_DIR = MODEL_FILES_ROOT / "audio"
+_MODEL_PATHS = ModelPaths()
 
 # ── Urdu SER ──────────────────────────────────────────────────────────────────
 # UNVERIFIED hub id (kept from your config). Always check its id2label with model_status()/debug.
-AUDIO_EMOTION_MODEL_ID = os.environ.get("MINDCARE_AUDIO_EMOTION_MODEL", "muhammadsuleman1533/urdu-ser-model-v3")
-URDU_SER_LOCAL_DIR = os.environ.get("MINDCARE_URDU_SER_DIR", "./models/audio/urdu_ser")      # train_urdu_ser.py output
-# Fine-tuned MindCare 6-class Urdu SER (sad, anxious, angry, happy, neutral, surprise). Checked FIRST when present;
-# absent / unusable -> the loaders fall back to the existing checkpoints. Absolute path anchored to the repository root.
+AUDIO_EMOTION_MODEL_ID = os.environ.get(
+    "MINDCARE_AUDIO_EMOTION_MODEL",
+    "muhammadsuleman1533/urdu-ser-model-v3",
+)
+
+# ONNX / release artifacts inside model_files/audio/
+URDU_SER_ONNX_PATH = Path(
+    os.environ.get(
+        "MINDCARE_URDU_SER_ONNX",
+        AUDIO_MODEL_DIR / "urdu_ser_mindcare_opset17.onnx",
+    )
+)
+AUDIO_FUSION_ONNX_PATH = Path(
+    os.environ.get(
+        "MINDCARE_AUDIO_FUSION_ONNX",
+        AUDIO_MODEL_DIR / "audio_multimodal_fusion_opset17.onnx",
+    )
+)
+URDU_SER_PROBE_PATH = Path(
+    os.environ.get(
+        "MINDCARE_URDU_SER_PROBE",
+        AUDIO_MODEL_DIR / "urdu_ser_probe.joblib",
+    )
+)
+AUDIO_REPORT_PATH = Path(
+    os.environ.get(
+        "MINDCARE_AUDIO_REPORT",
+        AUDIO_MODEL_DIR / "audio_report.json",
+    )
+)
+
+# Keep string path compatibility for code expecting a directory/path string
+URDU_SER_LOCAL_DIR = os.environ.get(
+    "MINDCARE_URDU_SER_DIR",
+    str(AUDIO_MODEL_DIR),
+)
 URDU_SER_MINDCARE_DIR = os.environ.get(
     "MINDCARE_URDU_SER_MINDCARE_DIR",
-    os.path.join(
-        os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))),
-        "models",
-        "urdu_ser_mindcare",
-    ),
+    str(_MODEL_PATHS.audio_urdu_hf_dir),
 )
+
 DISABLE_MINDCARE_SER = os.environ.get("MINDCARE_DISABLE_MINDCARE_SER", "0") == "1"
 # ── English SER (used ONLY when the audio is detected as English) ─────────────
-ENGLISH_SER_LOCAL_DIR = os.environ.get("MINDCARE_ENGLISH_SER_DIR", "./models/audio")
+ENGLISH_SER_LOCAL_DIR = os.environ.get("MINDCARE_ENGLISH_SER_DIR", str(_MODEL_PATHS.audio_backbone))
 ENGLISH_SER_HUB_ID = os.environ.get("MINDCARE_ENGLISH_SER_MODEL",
                                     "ehcalabres/wav2vec2-lg-xlsr-en-speech-emotion-recognition")
 # Escape hatch for checkpoints whose config only says LABEL_0..: comma list in TRAINING order.

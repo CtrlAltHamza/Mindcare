@@ -20,7 +20,7 @@ from typing import Dict, Optional, Tuple
 
 import numpy as np
 
-from .config import ASR_MIN_CONFIDENCE
+from .config import ASR_MIN_CONFIDENCE, HF_CACHE_DIR
 
 logger = logging.getLogger("mindcare.audio_emotion.urdu")
 
@@ -189,7 +189,7 @@ class WhisperEngine:
 
             try:
                 import whisper  # type: ignore
-                self.model = whisper.load_model(self.size, download_root="./hf_cache")
+                self.model = whisper.load_model(self.size, download_root=HF_CACHE_DIR)
                 self.backend = "openai-whisper"
                 logger.info("Urdu ASR: openai-whisper-%s ready.", self.size)
                 return

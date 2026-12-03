@@ -1,4 +1,7 @@
 """
+The Flask app receives check-ins and media, then returns clear behavioral summaries.
+It also keeps the existing routes, saves uploads, and passes urgent safety signals through.
+
 app.py — MindCare Flask API (v8: persistent uploads + vision ensemble + Urdu speech engine + fusion + clinical reporting).
 
 Endpoints (port 5000, all JSON)
@@ -290,7 +293,8 @@ def calculate_clinical_indicators(
     pose_features=None,
 ):
     """
-    Translates raw distribution probabilities into DSM-5 clinical indicators.
+    Turns model probabilities and face measurements into descriptive behavior indicators.
+    These numbers are screening observations, not diagnoses or clinical risk scores.
 
     When au_result is provided and available, AU activity (AU04, AU06, AU07,
     AU12, AU15) is fused into the indicator computation alongside emotion
@@ -413,49 +417,10 @@ def calculate_clinical_indicators(
 #     if audio_probs and isinstance(audio_probs, dict):
 
 #         sad_val = float(audio_probs.get("sad", 0.0))
-#         anx_val = float(audio_probs.get("anxious", 0.0))
-#         frust_val = float(audio_probs.get("frustrated", 0.0))
-
-#         indicators["psychomotor_retardation"] += round(
-#             sad_val * 0.6,
-#             2
-#         )
-
-#         indicators["anxiety_hyperarousal"] += round(
-#             (anx_val + frust_val) * 0.5,
-#             2
-#         )
-
-#     # 3. Map Semantic Cognitive Patterns (Text probabilities)
-
-#     if text_probs and isinstance(text_probs, dict):
-
-#         sad_val = float(text_probs.get("sad", 0.0))
-#         anx_val = float(text_probs.get("anxious", 0.0))
-
-#         indicators["cognitive_distortion_rate"] = round(
-#             sad_val,
-#             2
-#         )
-
-#         indicators["anxiety_hyperarousal"] = round(
-#             max(indicators["anxiety_hyperarousal"], anx_val),
-#             2
-#         )
-
-#     # Clean bounds and verify mathematical scale ranges [0.0, 1.0]
-
-#     for key in indicators:
-#         indicators[key] = min(
-#             1.0,
-#             max(0.0, round(indicators[key], 2))
-#         )
-
-#     return indicators
-
-
 def format_result(trace: dict) -> dict:
-
+    """Adds friendly labels and next-step guidance to one text-model result.
+    The original model fields are kept so existing API responses stay compatible.
+    """
     emo = trace["selected_emotion"]
 
     style = EMOTION_STYLE.get(
@@ -2217,7 +2182,7 @@ _hits_lock = _threading.Lock()
 LATE = LateFusion(
     os.environ.get(
         "MINDCARE_STACKER_PATH",
-        os.path.join("models", "fusion", "stacker.joblib")
+        os.fspath(inference.MODEL_PATHS.fusion_stacker)
     ),
     float(
         os.environ.get(
@@ -2878,7 +2843,9 @@ def portal_mood_checkin():
 @app.route("/api/analyze", methods=["POST"])
 @_guard
 def analyze_multimodal():
-    """ONE call, any combination of text / audio / image / video -> structural report."""
+    """Analyze the text and media a person chooses to share in one request.
+    Return the same structured behavioral summary whether one or several inputs are present.
+    """
 
     body = (
         request.get_json(silent=True) or {}
