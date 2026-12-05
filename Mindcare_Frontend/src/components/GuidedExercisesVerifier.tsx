@@ -306,7 +306,7 @@ export function GuidedExercisesVerifier({
             onClick={() => setApiBase(DEFAULT_FLASK_API_BASE)}
             className="whitespace-nowrap rounded-xl bg-emerald-600/20 border border-emerald-500/40 px-3 py-1.5 text-xs text-emerald-300 hover:bg-emerald-600/30"
           >
-            Use localhost:5000
+            Use default endpoint
           </button>
         </div>
       )}
