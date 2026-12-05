@@ -35,6 +35,51 @@ URDU_PROMPT = "یہ ایک اردو گفتگو ہے۔"                          
 LLM_GRAMMAR = os.environ.get("MINDCARE_URDU_GRAMMAR_LLM", "0") == "1"
 LLM_MODEL = os.environ.get("MINDCARE_URDU_GRAMMAR_MODEL", "claude-sonnet-4-6")
 
+# XLM-R context reconstruction of low-probability words. The base XLM-R model is NOT tuned for Urdu speech, so letting it
+# rewrite Whisper's words can replace real content words (e.g. کھلونیں/toys -> کپڑے/clothes). Modes:
+#   off          never rewrite; `text` stays identical to the cleaned Whisper output (recommended if fidelity matters most)
+#   conservative DEFAULT: rewrite only a near-certain single-letter SUBSTITUTION typo (same length, >= 5 letters, very
+#                high model confidence and far likelier than the ASR word). Deletions / insertions / different words are never rewritten.
+#   aggressive   the previous behaviour (kept for comparison / regression only)
+MLM_MODE = os.environ.get("MINDCARE_URDU_MLM", "conservative").strip().lower()
+_MLM_RULES = {
+    "conservative": {"p_orig_max": 0.01, "p_cand_min": 0.60, "min_ratio": 50.0, "min_similarity": 0.80,
+                     "first_char_rule": False, "max_len_delta": 0, "min_word_len": 5, "protect_domain": True},
+    "aggressive": {"p_orig_max": 0.03, "p_cand_min": 0.15, "min_ratio": 0.0, "min_similarity": 0.55,
+                   "first_char_rule": True, "max_len_delta": 99, "min_word_len": 2, "protect_domain": False},
+}
+
+# Content words that carry the speaker's emotional / cautionary meaning (toys, children, crying, fear, danger, harm, family,
+# pain ...). Matched as word PREFIXES so inflections are covered. A protected word is never rewritten by the MLM, whatever
+# the model thinks: a wrong swap here changes the meaning the whole semantic layer is built on.
+_MLM_PROTECTED_STEMS = (
+    "کھلون", "کھیل", "گڑیا", "بچ", "ماں", "باپ", "والدین", "رون", "روت", "روئ", "آنسو",
+    "ڈر", "خوف", "خطر", "نقصان", "ضرر", "زہر", "بیمار", "موت", "جان", "حادثہ", "چوٹ",
+    "غص", "اداس", "دکھ", "غم", "تکلیف", "درد", "ظلم", "پریشان", "تنہا", "خوش",
+    "احتیاط", "خبردار", "ہوشیار", "محفوظ", "صحت",
+)
+
+
+def _is_protected_word(word: str) -> bool:
+    return any(word.startswith(stem) for stem in _MLM_PROTECTED_STEMS)
+
+
+def _mlm_candidate_reasons(original: str, candidate: str, p_orig: float, p_cand: float, rules: dict) -> List[str]:
+    """Why an MLM candidate must NOT replace the ASR word (empty list = accept). Pure function (unit-testable)."""
+    reasons: List[str] = []
+    if rules.get("protect_domain") and _is_protected_word(original):
+        reasons.append("protected_domain_word")
+    similarity = SequenceMatcher(None, original, candidate).ratio()
+    if p_cand < rules["p_cand_min"]:
+        reasons.append("low_candidate_probability")
+    if p_cand < rules["min_ratio"] * max(p_orig, 1e-6):
+        reasons.append("weak_evidence_vs_original")
+    if not (similarity >= rules["min_similarity"] or (rules["first_char_rule"] and candidate[:1] == original[:1])):
+        reasons.append("dissimilar_word")
+    if abs(len(candidate) - len(original)) > rules["max_len_delta"]:
+        reasons.append("length_change")
+    return reasons
+
 # ══════════════════════════════════════════════════════════════════════════════
 # Urdu text normalisation + grammar/orthography cleanup (rule based, deterministic)
 # ══════════════════════════════════════════════════════════════════════════════
@@ -157,9 +202,16 @@ def _get_urdu_mlm() -> Optional[dict]:
     return _URDU_MLM
 
 
-def reconstruct_urdu_asr_context(text: str) -> Tuple[str, List[dict]]:
-    """Reconstruct low-probability Urdu words with bidirectional XLM-R context."""
+def reconstruct_urdu_asr_context(
+    text: str, mode: Optional[str] = None, rejected_out: Optional[list] = None
+) -> Tuple[str, List[dict]]:
+    """Reconstruct low-probability Urdu words with bidirectional XLM-R context (see MLM_MODE for how strict).
+    `rejected_out`, if given, collects candidates that were considered and refused (for transparency)."""
     original_text = text
+    mode = (mode or MLM_MODE)
+    if mode == "off":
+        return original_text, []
+    rules = _MLM_RULES.get(mode, _MLM_RULES["conservative"])
     normalized = normalize_urdu(text)
     mlm = _get_urdu_mlm()
     if mlm is None or not normalized:
@@ -281,30 +333,37 @@ def reconstruct_urdu_asr_context(text: str) -> Tuple[str, List[dict]]:
                     ).sum()
                 ).item()
             )
-            if p_orig >= 0.03:
+            if p_orig >= rules["p_orig_max"] or len(original_word) < rules["min_word_len"]:
                 continue
 
             best = None
+            best_rejected = None
             for candidate_probability, candidate_id in zip(
                 top_probs[candidate_row].tolist(), top_ids[candidate_row].tolist()
             ):
                 candidate = normalize_urdu(
                     tokenizer.decode([candidate_id], skip_special_tokens=True)
                 ).strip()
-                if not word_pattern.fullmatch(candidate):
+                if not word_pattern.fullmatch(candidate) or candidate == original_word:
                     continue
-                similarity = SequenceMatcher(
-                    None, original_word, candidate
-                ).ratio()
-                if (
-                    candidate_probability >= 0.15
-                    and (
-                        similarity >= 0.55
-                        or candidate[0] == original_word[0]
-                    )
-                    and (best is None or candidate_probability > best[1])
-                ):
+                reasons = _mlm_candidate_reasons(
+                    original_word, candidate, p_orig, float(candidate_probability), rules)
+                if reasons:
+                    if best_rejected is None or candidate_probability > best_rejected[1]:
+                        best_rejected = (candidate, float(candidate_probability), reasons)
+                    continue
+                if best is None or candidate_probability > best[1]:
                     best = (candidate, float(candidate_probability))
+
+            if best is None and best_rejected is not None and rejected_out is not None:
+                rejected_out.append({
+                    "original": original_word,
+                    "candidate": best_rejected[0],
+                    "p_orig": round(p_orig, 4),
+                    "p_cand": round(best_rejected[1], 4),
+                    "similarity": round(SequenceMatcher(None, original_word, best_rejected[0]).ratio(), 3),
+                    "reasons": best_rejected[2],
+                })
 
             if best is not None:
                 candidate, p_cand = best
@@ -333,7 +392,10 @@ def postprocess_urdu_text(text: str, allow_llm: bool = True) -> Tuple[str, dict]
     info = {"rules_applied": ["normalize", "punctuation", "repetition", "spelling"], "llm_applied": False}
     t = normalize_urdu(text)
     t = _collapse_repetition(_fix_spelling(_fix_punctuation(t)))
-    t, info["mlm_reconstructions"] = reconstruct_urdu_asr_context(t)
+    mlm_rejected: list = []
+    t, info["mlm_reconstructions"] = reconstruct_urdu_asr_context(t, rejected_out=mlm_rejected)
+    info["mlm_mode"] = MLM_MODE
+    info["mlm_rejected"] = mlm_rejected[:12]          # candidates the guard refused (transparency; text is unchanged there)
     if t and not re.search(r"[۔؟!]$", t):
         t += "۔"
     if allow_llm and LLM_GRAMMAR and t:
@@ -377,6 +439,35 @@ def prepare_for_asr(wave: np.ndarray, denoise: bool = False) -> np.ndarray:
 # ══════════════════════════════════════════════════════════════════════════════
 # Engine
 # ══════════════════════════════════════════════════════════════════════════════
+def _annotate_no_speech(segments: List[dict], wave: np.ndarray, sr: int = TARGET_SAMPLE_RATE) -> None:
+    """faster-whisper's `no_speech_prob` is a decoder heuristic: it is often high on perfectly clear speech when there is
+    background music / noise or VAD trimming. The raw value is kept unchanged; we add audio-grounded evidence beside it:
+      speech_activity            fraction of the segment's frames with real energy
+      no_speech_prob_adjusted    capped value, ONLY when energy AND the decoder's own confidence both say 'speech'
+      no_speech_note             why it was adjusted
+    Never raises."""
+    try:
+        import librosa
+        hop = 320                                                   # 20 ms
+        rms = librosa.feature.rms(y=np.asarray(wave, np.float32), frame_length=640, hop_length=hop)[0]
+        if rms.size == 0:
+            return
+        gate = max(0.10 * float(np.percentile(rms, 95)), 1e-6)
+        for seg in segments:
+            a = max(0, int(seg["start"] * sr / hop))
+            b = max(a + 1, int(seg["end"] * sr / hop))
+            frames = rms[a:b]
+            activity = float(np.mean(frames > gate)) if frames.size else 0.0
+            seg["speech_activity"] = round(activity, 3)
+            p = float(seg.get("no_speech_prob", 0.0))
+            if p > 0.5 and activity >= 0.6 and float(seg.get("avg_logprob", -9.0)) >= -0.9:
+                seg["no_speech_prob_adjusted"] = round(min(p, 0.35), 3)
+                seg["no_speech_note"] = ("high decoder no_speech_prob is contradicted by audio energy and by the "
+                                         "transcription confidence")
+    except Exception as exc:
+        logger.debug("no_speech annotation skipped: %s", exc)
+
+
 class UrduASR:
     def __init__(self, size: str = WHISPER_SIZE):
         self.size = size
@@ -402,8 +493,16 @@ class UrduASR:
                 self.device = "cpu"
             try:
                 from faster_whisper import WhisperModel
-                local = os.path.abspath(os.path.join("local_models", f"faster-whisper-{self.size}"))
-                use_local = os.path.isdir(local)
+                try:
+                    from backend.model_paths import ModelPaths, is_nonempty_file
+                except ModuleNotFoundError:
+                    from model_paths import ModelPaths, is_nonempty_file
+
+                local = os.fspath(ModelPaths().audio_whisper_dir / f"faster-whisper-{self.size}")
+                use_local = (
+                    is_nonempty_file(os.path.join(local, "config.json"))
+                    and is_nonempty_file(os.path.join(local, "model.bin"))
+                )
                 self.model = WhisperModel(local if use_local else self.size, device=self.device,
                                           compute_type="int8_float16" if self.device == "cuda" else "int8",
                                           download_root=HF_CACHE_DIR, local_files_only=use_local,
@@ -536,6 +635,7 @@ class UrduASR:
         text, pp = postprocess_urdu_text(raw_text)
         for s in best["segments"]:
             s["text"] = normalize_urdu(s["text"])
+        _annotate_no_speech(best["segments"], clean)
         conf = float(np.exp(best["avg_logprob"])) if best["chars"] else 0.0   # mean token probability proxy
         return {"available": True, "text": text if best["chars"] else "", "text_raw": raw_text,
                 "segments": best["segments"], "language": "ur", "backend": self.backend, "model": self.size,
@@ -543,6 +643,53 @@ class UrduASR:
                 "asr_confidence": round(conf, 3), "avg_logprob": round(best["avg_logprob"], 3),
                 "winning_pass": best_name, "passes_tried": {k: v["chars"] for k, v in passes.items()},
                 "postprocess": pp, "low_confidence": conf < 0.45}
+
+    def translate_to_english(self, waveform: np.ndarray, sr: int = TARGET_SAMPLE_RATE) -> dict:
+        """Translate Urdu speech with the already-loaded ASR model; do not load a second Whisper model."""
+        base = {"available": False, "text": "", "language": "en", "backend": self.backend, "error": None}
+        if not self.available():
+            base["error"] = self.error
+            return base
+        wave = np.asarray(waveform, np.float32)
+        if sr != TARGET_SAMPLE_RATE:
+            import librosa
+            wave = librosa.resample(wave, orig_sr=sr, target_sr=TARGET_SAMPLE_RATE)
+        try:
+            clean = prepare_for_asr(wave, denoise=False)
+            with self._lock:
+                if self.backend == "faster-whisper":
+                    segments, _ = self.model.transcribe(
+                        clean,
+                        language="ur",
+                        task="translate",
+                        beam_size=3,
+                        condition_on_previous_text=False,
+                        vad_filter=True,
+                    )
+                    text = " ".join(segment.text.strip() for segment in segments).strip()
+                else:
+                    result = self.model.transcribe(
+                        clean,
+                        language="ur",
+                        task="translate",
+                        fp16=(self.device == "cuda"),
+                        verbose=None,
+                    )
+                    text = " ".join(
+                        segment.get("text", "").strip()
+                        for segment in result.get("segments", [])
+                    ).strip()
+            return {
+                "available": bool(text),
+                "text": text,
+                "language": "en",
+                "backend": self.backend,
+                "error": None if text else "translation produced no text",
+            }
+        except Exception as exc:
+            logger.warning("Urdu-to-English translation failed: %s", exc)
+            base["error"] = f"translation failed: {exc}"
+            return base
 
 
 _engine: Optional[UrduASR] = None

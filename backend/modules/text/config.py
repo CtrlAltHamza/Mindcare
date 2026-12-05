@@ -6,11 +6,17 @@ dropped into the future Flask app without code changes.
 """
 import os
 
-# Directory containing the ALREADY-TRAINED artifacts produced by
+try:
+    from backend.model_paths import ModelPaths
+except ModuleNotFoundError:
+    from model_paths import ModelPaths
+
+# Directory containing the ALREADY-TRAINED runtime artifacts in model_files/text
+# (or an override supplied through MINDCARE_TEXT_MODELS_DIR), including:
 # mindcare_train.ipynb (metadata.json, vocab.json, sbert_lr_model.pkl,
 # bilstm_attention_best.pt, sbert_bilstm_ensemble_best.pt).
 # These are reused as-is — no retraining is performed by this module.
-TEXT_MODELS_DIR = os.environ.get("MINDCARE_TEXT_MODELS_DIR", "./models")
+TEXT_MODELS_DIR = os.environ.get("MINDCARE_TEXT_MODELS_DIR", str(ModelPaths().root / "text"))
 
 # Risk-level bucketing used ONLY for the coarse "risk_level" field in the
 # public API contract (Module A spec). The underlying 8-level clinical

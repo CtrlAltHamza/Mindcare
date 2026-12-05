@@ -1,0 +1,11 @@
+{
+  "temperature": 1.05,
+  "labels": [
+    "normal",
+    "happy",
+    "sad",
+    "angry",
+    "frustrated",
+    "anxious"
+  ]
+}

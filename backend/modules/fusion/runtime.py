@@ -10,12 +10,18 @@ Order of decisions (do not reorder — safety first):
   6. CLINICAL CROSS-MODAL SYNTHESIS: compare visual behavioral indicators against text/audio states for concordance or masking.
 """
 import os
+import logging
 from typing import Dict, List, Optional
 
 import numpy as np
 
 from .labels import COMMON
+try:
+    from backend.model_paths import ModelPaths, is_nonempty_file
+except ModuleNotFoundError:
+    from model_paths import ModelPaths, is_nonempty_file
 
+logger = logging.getLogger(__name__)
 MODS = ["text", "vision", "audio"]                      # must match ml/fusion/stack.py
 PRIOR_WEIGHT = {"text": 1.0, "vision": 0.7, "audio": 0.9}   # fallback prior: facial expression is weaker evidence of inner state
 
@@ -31,13 +37,15 @@ class LateFusion:
     def __init__(self, stacker_path: Optional[str] = None, abstain_threshold: float = 0.40):
         self.threshold = abstain_threshold
         self.stacker = None
-        if stacker_path and os.path.isfile(stacker_path):
+        candidate = stacker_path or os.fspath(ModelPaths().fusion_stacker)
+        if is_nonempty_file(candidate):
             try:
                 import joblib
-                d = joblib.load(stacker_path)
+                d = joblib.load(candidate)
                 if sorted(d["labels"]) == sorted(COMMON) and d.get("modalities") == MODS:
                     self.stacker = d
-            except Exception:
+            except Exception as exc:
+                logger.warning("Skipping unusable optional fusion stacker at %s: %s", candidate, exc)
                 self.stacker = None
 
     def _features(self, modal: Dict[str, Optional[np.ndarray]]) -> np.ndarray:
@@ -59,7 +67,8 @@ class LateFusion:
         disagreement: bool,
     ) -> dict:
         """Compare visual clinical indicators against text/audio states for concordance or masking."""
-        indicators = (visual_obs or {}).get("clinical_indicators", {})
+        verified_visual = visual_obs if "vision" in per else {}
+        indicators = (verified_visual or {}).get("clinical_indicators", {})
         flat = float(indicators.get("affective_flatness", indicators.get("Flatness", 0.0)))
         slump = float(indicators.get("psychomotor_slumping", indicators.get("Slumping", 0.0)))
         mask = float(indicators.get("masked_affect", indicators.get("MaskedSmile", 0.0)))
@@ -71,8 +80,48 @@ class LateFusion:
 
         cross_findings: List[str] = []
         concordance_status = "single_modality_or_baseline"
+        cross_modal_metrics = {}
+        modality_names = list(per)
+        for index, left_name in enumerate(modality_names):
+            for right_name in modality_names[index + 1:]:
+                left = np.asarray(
+                    [per[left_name]["probabilities"].get(label, 0.0) for label in COMMON],
+                    dtype=np.float64,
+                )
+                right = np.asarray(
+                    [per[right_name]["probabilities"].get(label, 0.0) for label in COMMON],
+                    dtype=np.float64,
+                )
+                left_total, right_total = float(left.sum()), float(right.sum())
+                if left_total <= 0.0 or right_total <= 0.0:
+                    continue
+                left, right = left / left_total, right / right_total
+                cosine = float(
+                    np.dot(left, right)
+                    / max(float(np.linalg.norm(left) * np.linalg.norm(right)), 1e-12)
+                )
+                midpoint = 0.5 * (left + right)
+                js_divergence = 0.5 * float(
+                    np.sum(left[left > 0] * np.log(left[left > 0] / midpoint[left > 0]))
+                    + np.sum(right[right > 0] * np.log(right[right > 0] / midpoint[right > 0]))
+                )
+                js_similarity = float(np.clip(1.0 - js_divergence / np.log(2.0), 0.0, 1.0))
+                key = f"{left_name}_{right_name}"
+                cross_modal_metrics[key] = {
+                    "cosine_similarity": round(cosine, 4),
+                    "js_divergence": round(js_divergence, 4),
+                    "js_similarity": round(js_similarity, 4),
+                    "cross_modal_congruence": round(0.6 * cosine + 0.4 * js_similarity, 4),
+                }
 
         other_distress = (text_label in _DISTRESS_STATES) or (audio_label in _DISTRESS_STATES)
+        masked_affect_signal = bool(
+            "vision" in per
+            and (
+                mask >= 0.35
+                or (vision_label in _POSITIVE_STATES and other_distress)
+            )
+        )
 
         # 1. Affective Masking / Incongruence Check
         if (mask >= 0.35 or vision_label in _POSITIVE_STATES) and other_distress:
@@ -135,21 +184,27 @@ class LateFusion:
             *[f"• {item}" for item in cross_findings],
         ]
 
-        if visual_obs and visual_obs.get("possible_conditions"):
+        if verified_visual and verified_visual.get("possible_conditions"):
             lines.extend([
                 "",
                 "VISUAL SCREENING CORRELATIONS (NON-DIAGNOSTIC):",
                 *[
                     f"• [{c['severity'].upper()}] {c['pattern']}: {c['correlations']}"
-                    for c in visual_obs["possible_conditions"]
+                    for c in verified_visual["possible_conditions"]
                 ],
             ])
 
         return {
             "concordance_status": concordance_status,
             "cross_modal_findings": cross_findings,
-            "visual_possible_conditions": (visual_obs or {}).get("possible_conditions", []),
-            "visual_descriptions": (visual_obs or {}).get("indicator_descriptions", []),
+            "cross_modal_metrics": cross_modal_metrics,
+            "cross_modal_divergence": {
+                key: round(1.0 - value["cross_modal_congruence"], 4)
+                for key, value in cross_modal_metrics.items()
+            },
+            "masked_affect_signal": masked_affect_signal,
+            "visual_possible_conditions": (verified_visual or {}).get("possible_conditions", []),
+            "visual_descriptions": (verified_visual or {}).get("indicator_descriptions", []),
             "printable_multimodal_report": "\n".join(lines),
         }
 
@@ -174,6 +229,29 @@ class LateFusion:
             return 1.0
         return float(np.clip(r, 0.0, 1.0)) if np.isfinite(r) else 1.0
 
+    @staticmethod
+    def _distribution_entropy_margin(probabilities: np.ndarray) -> tuple[float, float]:
+        """Return normalized Shannon entropy and top-two probability margin."""
+        values = np.asarray(probabilities, dtype=np.float64).reshape(-1)
+        if values.size != len(COMMON):
+            return 1.0, 0.0
+        values = np.where(np.isfinite(values), np.maximum(values, 0.0), 0.0)
+        total = float(values.sum())
+        if total <= 1e-12:
+            return 1.0, 0.0
+        values /= total
+        positive = values[values > 0]
+        entropy = -float(np.sum(positive * np.log(positive))) / np.log(len(COMMON))
+        ordered = np.sort(values)
+        margin = float(ordered[-1] - ordered[-2])
+        return float(np.clip(entropy, 0.0, 1.0)), float(np.clip(margin, 0.0, 1.0))
+
+    @staticmethod
+    def _distribution_confidence(probabilities: np.ndarray) -> float:
+        """Combine normalized-entropy certainty with top-two class separation."""
+        entropy, margin = LateFusion._distribution_entropy_margin(probabilities)
+        return float(np.sqrt(np.clip(1.0 - entropy, 0.0, 1.0) * margin))
+
     def fuse(
         self,
         modal: Dict[str, Optional[np.ndarray]],
@@ -181,8 +259,44 @@ class LateFusion:
         visual_obs: Optional[dict] = None,
         reliabilities: dict[str, float] | None = None,
     ) -> Dict:
-        present = {m: p for m, p in modal.items() if p is not None}
-        per = {m: {"label": COMMON[int(np.argmax(p))], "confidence": round(float(np.max(p)), 3)} for m, p in present.items()}
+        reliabilities = reliabilities or {}
+        present = {}
+        for modality, probabilities in modal.items():
+            if probabilities is None:
+                continue
+            values = np.asarray(probabilities, dtype=np.float64)
+            if values.size != len(COMMON):
+                raise ValueError(
+                    f"{modality} probability vector must have {len(COMMON)} classes."
+                )
+            present[modality] = np.where(
+                np.isfinite(values), np.maximum(values, 0.0), 0.0
+            )
+        # A visual distribution without verified face/frame reliability is not evidence.
+        if "vision" in present and self._reliability(reliabilities.get("vision", 1.0)) <= 0.0:
+            present.pop("vision")
+        per = {}
+        for modality, probabilities in present.items():
+            total = float(probabilities.sum())
+            normalized = (
+                probabilities / total
+                if total > 1e-12
+                else np.full(len(COMMON), 1.0 / len(COMMON))
+            )
+            normalized_entropy, margin = self._distribution_entropy_margin(normalized)
+            per[modality] = {
+                "label": COMMON[int(np.argmax(normalized))],
+                "confidence": round(float(np.max(normalized)), 3),
+                "normalized_entropy": round(normalized_entropy, 4),
+                "margin": round(margin, 4),
+                "reliability_confidence": round(
+                    self._distribution_confidence(normalized), 4
+                ),
+                "probabilities": {
+                    label: float(probability)
+                    for label, probability in zip(COMMON, normalized)
+                },
+            }
         out = {"modalities_used": sorted(present), "per_modality": per, "disagreement": False, "notes": [],
                "method": None, "urgent": False, "abstain": False}
         if crisis and crisis.get("hit"):                                     # 1. safety first
@@ -196,21 +310,44 @@ class LateFusion:
                         "notes": ["No usable input from any modality (e.g. no face found, speech not recognised, text unsupported)."]})
             out.update({"selected_emotion": None, "prediction_set": []})
             return out
-        if self.stacker is not None:                                         # 3a. trained stacker
+        stacker_reliability_compatible = all(
+            self._reliability(reliabilities.get(modality, 1.0)) >= 1.0
+            for modality in present
+        )
+        if self.stacker is not None and stacker_reliability_compatible:     # 3a. trained stacker
             clf = self.stacker["model"]
-            P = clf.predict_proba(self._features(modal))[0]
+            P = clf.predict_proba(self._features(present))[0]
             vec = np.zeros(len(COMMON))
             for c, p in zip(clf.classes_, P):
                 vec[COMMON.index(c)] = p
             out["method"] = "stacker"
         else:                                                                # 3b. confidence-weighted average
-            # 3b. reliability-gated LOG-OPINION POOL (product of experts):
-            #     log p_fused = sum_m w_m * log(clip(p_m, 1e-4, 1)),  w_m = PRIOR[m] * reliability[m]
-            #     then softmax. A modality is down-weighted by its prior AND by how trustworthy this
-            #     particular input was (face found, voiced speech, enough words) -- never by how
-            #     confident it sounds, so an over-confident model cannot out-vote a reliable one.
-            reliabilities = reliabilities or {}
-            w = {m: PRIOR_WEIGHT.get(m, 1.0) * self._reliability(reliabilities.get(m, 1.0)) for m in present}
+            # Entropy/margin confidence and input reliability gate each distribution. Semantic
+            # salience shifts weight from acoustic fallback to text without rewarding neutral mass.
+            text = present.get("text")
+            text_salience = (
+                float(np.clip(1.0 - text[COMMON.index("normal")], 0.0, 1.0))
+                if text is not None and text.size == len(COMMON)
+                else 0.0
+            )
+            text_input_reliability = self._reliability(reliabilities.get("text", 1.0))
+            trusted_text_salience = text_salience * text_input_reliability
+            w = {}
+            for modality, probabilities in present.items():
+                confidence = self._distribution_confidence(probabilities)
+                reliability = self._reliability(reliabilities.get(modality, 1.0))
+                if modality == "text":
+                    semantic_gate = text_salience
+                elif modality == "audio" and text is not None:
+                    semantic_gate = 1.0 - trusted_text_salience
+                else:
+                    semantic_gate = 1.0
+                w[modality] = (
+                    PRIOR_WEIGHT.get(modality, 1.0)
+                    * reliability
+                    * confidence
+                    * semantic_gate
+                )
             if sum(w.values()) <= 1e-9:
                 vec = np.full(len(COMMON), 1.0 / len(COMMON))        # no reliable evidence -> flat -> abstain
                 out["notes"].append("Every supplied modality had zero reliability (e.g. no face found, no voiced speech).")
@@ -223,6 +360,10 @@ class LateFusion:
                 vec /= vec.sum()
             out["method"] = "log_opinion_pool"
             out["modality_weights"] = {m: round(w[m], 3) for m in present}
+            if self.stacker is not None:
+                out["notes"].append(
+                    "The trained stacker was bypassed because input reliability metadata requires gated fusion."
+                )
         top = int(np.argmax(vec))
         out.update({"state": COMMON[top], "confidence": round(float(vec[top]), 3),
                     "probabilities": {c: round(float(v), 3) for c, v in zip(COMMON, vec)}})

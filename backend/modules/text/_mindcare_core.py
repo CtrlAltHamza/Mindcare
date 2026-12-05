@@ -25,6 +25,11 @@ from sentence_transformers import SentenceTransformer
 from typing import Dict, List, Tuple, Optional
 
 from ..safety.crisis import detect as detect_crisis
+from .config import TEXT_MODELS_DIR
+try:
+    from backend.model_paths import ModelPaths, is_nonempty_file
+except ModuleNotFoundError:
+    from model_paths import ModelPaths, is_nonempty_file
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Clinical Keyword Lexicon
@@ -232,7 +237,25 @@ class MindCarePredictor:
     }
 
     def __init__(self, models_dir: str = './models'):
-        self.models_dir = models_dir
+        use_default_paths = models_dir == './models' or (
+            models_dir == TEXT_MODELS_DIR and "MINDCARE_TEXT_MODELS_DIR" not in os.environ
+        )
+        self.models_dir = TEXT_MODELS_DIR if use_default_paths else models_dir
+        if (
+            use_default_paths
+            and not os.environ.get("MINDCARE_MODEL_ROOT")
+            and "MINDCARE_TEXT_MODELS_DIR" not in os.environ
+            and not all(
+                is_nonempty_file(os.path.join(self.models_dir, name))
+                for name in ('metadata.json', 'vocab.json')
+            )
+        ):
+            legacy_dir = os.fspath(ModelPaths().legacy_models)
+            if all(
+                is_nonempty_file(os.path.join(legacy_dir, name))
+                for name in ('metadata.json', 'vocab.json')
+            ):
+                self.models_dir = legacy_dir
         self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
         self._load_metadata()
         self._load_vocab()
@@ -246,7 +269,7 @@ class MindCarePredictor:
 
     def _load_metadata(self):
         path = os.path.join(self.models_dir, 'metadata.json')
-        m = json.load(open(path)) if os.path.exists(path) else {}
+        m = json.load(open(path)) if is_nonempty_file(path) else {}
         self.num_classes  = m.get('num_classes', 8)
         self.class_names  = m.get('class_names', [
             'Normal', 'Mild Stress', 'Moderate Behavioral',
@@ -268,7 +291,7 @@ class MindCarePredictor:
 
     def _load_vocab(self):
         path = os.path.join(self.models_dir, 'vocab.json')
-        self.word2idx  = json.load(open(path)) if os.path.exists(path) else {'<PAD>': 0, '<OOV>': 1}
+        self.word2idx  = json.load(open(path)) if is_nonempty_file(path) else {'<PAD>': 0, '<OOV>': 1}
         self.vocab_size = len(self.word2idx)
 
     def _load_sbert(self):
@@ -276,7 +299,14 @@ class MindCarePredictor:
         # Override with env var if you intentionally trained with mpnet
         model_name = os.environ.get('MINDCARE_SBERT_MODEL', 'all-MiniLM-L6-v2')
         try:
-            self.sbert     = SentenceTransformer(model_name, cache_folder='./hf_cache')
+            embedder_dir = ModelPaths().text_embedder_dir
+            if is_nonempty_file(embedder_dir / 'modules.json'):
+                self.sbert = SentenceTransformer(os.fspath(embedder_dir))
+            else:
+                self.sbert = SentenceTransformer(
+                    model_name,
+                    cache_folder=os.environ.get('MINDCARE_HF_CACHE', './hf_cache'),
+                )
             self.sbert_dim = 384
             print(f'[MindCare] SBERT: {model_name} ({self.sbert_dim}-dim)')
         except Exception as e:
@@ -289,29 +319,35 @@ class MindCarePredictor:
 
         # ── Logistic Regression ───────────────────────────────────────────────
         lr_path = os.path.join(self.models_dir, 'sbert_lr_model.pkl')
-        if os.path.exists(lr_path):
-            self.models['sbert_lr'] = joblib.load(lr_path)
-            print('[MindCare] Loaded: sbert_lr')
+        if is_nonempty_file(lr_path):
+            try:
+                self.models['sbert_lr'] = joblib.load(lr_path)
+                print('[MindCare] Loaded: sbert_lr')
+            except Exception as exc:
+                print(f'[MindCare] Logistic-regression checkpoint skipped: {exc}')
 
         # ── BiLSTM + Attention ────────────────────────────────────────────────
         bilstm_path = os.path.join(self.models_dir, 'bilstm_attention_best.pt')
-        if os.path.exists(bilstm_path):
-            m = BiLSTMAttention(
-                self.vocab_size, 128, 256, self.num_classes, 2, 0.0
-            ).to(self.device)
-            sd = torch.load(bilstm_path, map_location=self.device)
-            # Key surgery: map training names → inference names
-            sd = {k.replace('layer_norm', 'norm').replace('fc3', 'out'): v
-                  for k, v in sd.items()}
-            m.load_state_dict(sd)
-            m.eval()
-            self.models['bilstm'] = m
-            print('[MindCare] Loaded: bilstm_attention')
+        if is_nonempty_file(bilstm_path):
+            try:
+                m = BiLSTMAttention(
+                    self.vocab_size, 128, 256, self.num_classes, 2, 0.0
+                ).to(self.device)
+                sd = torch.load(bilstm_path, map_location=self.device)
+                # Key surgery: map training names → inference names
+                sd = {k.replace('layer_norm', 'norm').replace('fc3', 'out'): v
+                      for k, v in sd.items()}
+                m.load_state_dict(sd)
+                m.eval()
+                self.models['bilstm'] = m
+                print('[MindCare] Loaded: bilstm_attention')
+            except Exception as exc:
+                print(f'[MindCare] BiLSTM checkpoint skipped: {exc}')
 
         # ── SBERT + BiLSTM Ensemble ───────────────────────────────────────────
                 # ── SBERT + BiLSTM Ensemble ───────────────────────────────────────────
         ens_path = os.path.join(self.models_dir, 'sbert_bilstm_ensemble_best.pt')
-        if os.path.exists(ens_path):
+        if is_nonempty_file(ens_path):
             try:
                 m = SBERTBiLSTMEnsemble(
                     self.vocab_size, 128, 256, self.sbert_dim,

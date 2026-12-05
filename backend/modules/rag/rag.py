@@ -67,6 +67,10 @@ HF_CACHE_DIR = os.environ.get(
     "MINDCARE_HF_CACHE",
     "./hf_cache"
 )
+try:
+    from backend.model_paths import ModelPaths, is_nonempty_file
+except ModuleNotFoundError:
+    from model_paths import ModelPaths, is_nonempty_file
 
 CHUNK_SIZE = 500
 CHUNK_OVERLAP = 75
@@ -262,8 +266,15 @@ def get_embedding_model():
             m for m in RAG_EMBEDDING_FALLBACKS if m != RAG_EMBEDDING_MODEL
         ]:
             try:
+                release_dir = ModelPaths().text_embedder_dir
+                source = (
+                    os.fspath(release_dir)
+                    if name == RAG_EMBEDDING_MODEL
+                    and is_nonempty_file(release_dir / "modules.json")
+                    else name
+                )
                 _embedding_model_instance = SentenceTransformer(
-                    name,
+                    source,
                     cache_folder=HF_CACHE_DIR,
                     device=device,
                 )

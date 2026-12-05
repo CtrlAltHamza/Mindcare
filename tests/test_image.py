@@ -160,6 +160,133 @@ class TestConfigContract:
         with pytest.raises(LabelMismatchError):
             build_label_remap(id2label)
 
+    def test_build_label_remap_rejects_missing_canonical_classes(self):
+        from modules.image_emotion.config import build_label_remap, LabelMismatchError
+        id2label = {0: "anger", 1: "happy", 2: "neutral", 3: "surprise"}
+        with pytest.raises(LabelMismatchError, match="disgust, fear, sad"):
+            build_label_remap(id2label)
+
+
+def test_refine_surprise_vs_sad_uses_sad_action_units():
+    from modules.image_emotion.predictor import _refine_surprise_vs_sad
+
+    probs = {
+        "anger": 0.05, "disgust": 0.05, "fear": 0.05, "happy": 0.05,
+        "neutral": 0.10, "sad": 0.20, "surprise": 0.50,
+    }
+    refined = _refine_surprise_vs_sad(
+        probs,
+        {"available": True, "aus": {"AU05": 0.0, "AU26": 0.0, "AU43": 0.3}},
+    )
+
+    assert refined["sad"] > probs["sad"]
+    assert refined["surprise"] < probs["surprise"]
+    assert sum(refined.values()) == pytest.approx(1.0)
+
+
+def test_refine_surprise_without_surprise_cues_shifts_toward_neutral():
+    from modules.image_emotion.predictor import _refine_surprise_vs_sad
+
+    probs = {
+        "anger": 0.05, "disgust": 0.05, "fear": 0.05, "happy": 0.05,
+        "neutral": 0.10, "sad": 0.20, "surprise": 0.50,
+    }
+    refined = _refine_surprise_vs_sad(
+        probs,
+        {"available": True, "aus": {"AU05": 0.0, "AU26": 0.0, "AU04": 0.0}},
+    )
+
+    assert refined["neutral"] > probs["neutral"]
+    assert refined["surprise"] < probs["surprise"]
+    assert sum(refined.values()) == pytest.approx(1.0)
+
+
+def test_au_ambiguity_resolver_applies_small_consistent_nudge():
+    from modules.image_emotion.predictor import _resolve_au_ambiguity
+
+    probs = {
+        "anger": 0.08, "disgust": 0.08, "fear": 0.08, "happy": 0.24,
+        "neutral": 0.12, "sad": 0.22, "surprise": 0.18,
+    }
+    refined = _resolve_au_ambiguity(
+        probs,
+        {"available": True, "aus": {"AU12": 0.9, "AU15": 0.1}},
+    )
+
+    assert refined["happy"] > probs["happy"]
+    assert sum(refined.values()) == pytest.approx(1.0)
+    assert refined["happy"] - refined["sad"] < 0.1
+
+
+def test_au_reliability_suppresses_lower_face_actions_when_occluded():
+    from modules.image_emotion.detector import FaceBox
+    from modules.image_emotion.predictor import (
+        _apply_au_reliability,
+        _has_hand_near_lower_face,
+    )
+
+    box = FaceBox(20, 20, 120, 120, 0.9)
+    assert _has_hand_near_lower_face({"left_wrist": (80, 100)}, box)
+    assert not _has_hand_near_lower_face({"left_wrist": (80, 30)}, box)
+    result = _apply_au_reliability(
+        {
+            "available": True,
+            "aus": {"AU04": 0.7, "AU15": 0.8, "AU17": 0.7, "AU23": 0.9, "AU26": 0.8},
+            "active_aus": [{"name": "AU04"}, {"name": "AU15"}],
+            "summary": {"n_active": 2, "mean_intensity": 0.78},
+            "landmark_reliability": 1.0,
+        },
+        box,
+        {"_lower_face_hand_occlusion": True},
+    )
+
+    assert result["occluded_regions"] == ["lower_face"]
+    assert result["aus"]["AU04"] == 0.7
+    assert all(result["aus"][name] is None for name in ("AU15", "AU17", "AU23", "AU26"))
+    assert {"AU15", "AU17", "AU23", "AU26"} <= set(result["low_confidence_aus"])
+    assert [item["name"] for item in result["active_aus"]] == ["AU04"]
+
+    low_resolution = _apply_au_reliability(
+        {"available": True, "aus": {"AU04": 0.7, "AU12": 0.8}, "active_aus": [], "summary": {}},
+        FaceBox(20, 20, 80, 80, 0.9),
+        {},
+    )
+    assert low_resolution["low_resolution"] is True
+    assert low_resolution["aus"] == {"AU04": None, "AU12": None}
+    assert set(low_resolution["low_confidence_aus"]) == {"AU04", "AU12"}
+
+
+def test_explanation_clamps_regional_scores_and_marks_reliability_caveats():
+    from modules.image_emotion.predictor import _explain_prediction
+
+    explanation = _explain_prediction(
+        "happy",
+        {"happy": 0.34, "sad": 0.31, "neutral": 0.2, "anger": 0.05, "disgust": 0.04, "fear": 0.03, "surprise": 0.03},
+        {"aus": {"AU12": 1.0}, "low_resolution": True, "occluded_regions": ["lower_face"]},
+        {"mouth_jaw": 1.0},
+    )
+
+    assert all(0.0 <= item["score"] <= 1.0 for item in explanation["primary_regions"])
+    assert explanation["ambiguous"] is True
+    assert explanation["occlusion_warning"]
+    assert explanation["reliability_notes"]
+
+
+def test_observation_report_accepts_missing_indicators_and_none_values():
+    from modules.image_emotion.predictor import _build_observation_report
+
+    report = _build_observation_report(
+        {"emotion_raw": None, "quality": None},
+        None,
+        None,
+        None,
+        0.0,
+        {"affective_flatness": None, "psychomotor_slumping": None, "masked_affect": None},
+    )
+
+    assert report["clinical_indicators"]["affective_flatness"] is None
+    assert "uncertain" in report["printable_report"]
+
 
 # ═══════════════════════════════════════════════════════════════════════════
 # 3. Pose module — the K1 bug: mp_compat must be a bound name
@@ -474,15 +601,11 @@ class TestEndToEnd:
         assert resp.status_code == 200, f"got {resp.status_code}: {resp.data[:200]}"
         body = resp.get_json()
         assert "result" in body, f"no 'result' key in: {list(body.keys())}"
-       # result = body["result"]
-        #assert "face_detected" in result
-        #assert "is_diagnosis" in result
-        #assert result["is_diagnosis"] is False
-
-        assert "per_modality" in body, f"keys: {list(body.keys())}"
-        vision = body["per_modality"].get("vision", {})
+        result = body["result"]
+        assert "per_modality" in result, f"result keys: {list(result.keys())}"
+        vision = result["per_modality"].get("vision", {})
         assert "face_detected" in vision
-        assert "disclaimer" in body
+        assert "disclaimer" in result
 
 
 # ═══════════════════════════════════════════════════════════════════════════

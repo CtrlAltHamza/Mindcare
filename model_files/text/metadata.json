@@ -1,0 +1,81 @@
+{
+  "project": "MindCare",
+  "task": "8-level text classification",
+  "sbert_model_name": "sentence-transformers/all-MiniLM-L6-v2",
+  "sbert_dimension": 384,
+  "max_length": 128,
+  "max_vocab": 20000,
+  "vocab_size": 20000,
+  "embed_dim": 128,
+  "hidden_dim": 256,
+  "num_layers": 2,
+  "dropout": 0.35,
+  "num_classes": 8,
+  "class_ids_original": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7
+  ],
+  "class_names": [
+    "Normal",
+    "Mild Stress",
+    "Moderate Behavioral",
+    "Anxiety",
+    "Depression / Mood Disorder",
+    "Personality / Social Distress",
+    "Severe Clinical",
+    "Crisis / Suicidal Risk"
+  ],
+  "level_names": {
+    "0": "Normal",
+    "1": "Mild Stress",
+    "2": "Moderate Behavioral",
+    "3": "Anxiety",
+    "4": "Depression / Mood Disorder",
+    "5": "Personality / Social Distress",
+    "6": "Severe Clinical",
+    "7": "Crisis / Suicidal Risk"
+  },
+  "target_id_to_original_level": {
+    "0": 0,
+    "1": 1,
+    "2": 2,
+    "3": 3,
+    "4": 4,
+    "5": 5,
+    "6": 6,
+    "7": 7
+  },
+  "sample_size_train": 50000,
+  "full_clean_dataset_size": 566381,
+  "train_size": 50000,
+  "validation_size": 56638,
+  "test_size": 56639,
+  "seed": 42,
+  "architecture": {
+    "bilstm_attention": "Embedding -> BiLSTM -> masked additive attention -> LayerNorm -> MLP",
+    "sbert_bilstm_ensemble": "Embedding -> BiLSTM -> attention + SBERT 384->512 projection -> learned 2-way softmax gate -> MLP"
+  },
+  "test_metrics": {
+    "bilstm_attention": {
+      "accuracy": 0.7408499443846113,
+      "macro_f1": 0.7083841202435079,
+      "weighted_f1": 0.7369861343990549,
+      "macro_precision": 0.7037948342805147,
+      "macro_recall": 0.7334327702489254
+    },
+    "sbert_bilstm_ensemble": {
+      "accuracy": 0.7597768322180829,
+      "macro_f1": 0.7354577509483673,
+      "weighted_f1": 0.7597074318477309,
+      "macro_precision": 0.7266309199992043,
+      "macro_recall": 0.7581648753831176
+    }
+  },
+  "important_inference_note": "The SBERT+BiLSTM checkpoint in this run uses the gated 512-d weighted-sum architecture defined in this training script. Inference code must use the same layer names/dimensions and forward signature."
+}

@@ -5,8 +5,8 @@ WHY URDU PREDICTIONS WERE "RANDOM"
 -----------------------------------
 The last-resort fallback was an ENGLISH RAVDESS-trained wav2vec2 head, silently used for Urdu clips whenever no Urdu
 checkpoint loaded. English SER on Urdu phonetics is close to chance. Dedicated language checkpoints are preferred:
-    urdu    : ./models/audio/urdu_ser/checkpoint_best.pt + local ./models/audio backbone
-    english : ./models/audio (legacy custom head) -> HF-cache copy of the English model
+    urdu    : model_files/audio/urdu_ser_mindcare or an explicitly configured local checkpoint
+    english : model_files/audio/backbone or a cached English model
 Direct calls with no checkpoint return status="language_not_supported" and descriptive acoustic measurements.
 The public predictor separately retries with cached English SER plus acoustic prosody as a graceful fallback.
 
@@ -24,9 +24,14 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 
 from .config import (
-    ALLOW_MODEL_DOWNLOAD, AUDIO_EMOTION_MODEL_ID, AUDIO_LABEL_ORDER_OVERRIDE, EMOTION_TEMPERATURE, ENGLISH_SER_HUB_ID,
-    ENGLISH_SER_LOCAL_DIR, HF_CACHE_DIR, NEURAL_CHUNK_SEC, SUPPORTED_SER_LANGUAGES, TARGET_SAMPLE_RATE, URDU_SER_LOCAL_DIR,
+    ALLOW_MODEL_DOWNLOAD, AUDIO_EMOTION_MODEL_ID, AUDIO_LABEL_ORDER_OVERRIDE, DISABLE_MINDCARE_SER, EMOTION_TEMPERATURE,
+    ENGLISH_SER_HUB_ID, ENGLISH_SER_LOCAL_DIR, HF_CACHE_DIR, NEURAL_CHUNK_SEC, SUPPORTED_SER_LANGUAGES, TARGET_SAMPLE_RATE,
+    URDU_SER_LOCAL_DIR, URDU_SER_MINDCARE_DIR,
 )
+try:
+    from backend.model_paths import ModelPaths, is_nonempty_file
+except ModuleNotFoundError:
+    from model_paths import ModelPaths, is_nonempty_file
 from .waveform_tone import TARGET_4_CLASSES, classify_waveform_tone
 
 logger = logging.getLogger("mindcare.audio_emotion.model")
@@ -35,6 +40,7 @@ _LABEL_ALIASES = {
     "anger": "angry", "angry": "angry", "joy": "happy", "happiness": "happy", "happy": "happy",
     "sadness": "sad", "sad": "sad", "fear": "fearful", "fearful": "fearful", "surprise": "surprised",
     "surprised": "surprised", "disgust": "disgust", "neutral": "neutral", "calm": "calm", "boredom": "calm",
+    "anxious": "anxious", "anxiety": "anxious",          # MindCare 6-class model (see semantic_fusion.SIX)
 }
 
 
@@ -58,8 +64,10 @@ def _normalize_language(language: str) -> str:
 
 
 def _has_hf_weights(p: str) -> bool:
-    return os.path.isfile(os.path.join(p, "config.json")) and (
-        os.path.isfile(os.path.join(p, "model.safetensors")) or os.path.isfile(os.path.join(p, "pytorch_model.bin")))
+    return is_nonempty_file(os.path.join(p, "config.json")) and (
+        is_nonempty_file(os.path.join(p, "model.safetensors"))
+        or is_nonempty_file(os.path.join(p, "pytorch_model.bin"))
+    )
 
 
 def _names_from(id2label: Dict) -> List[str]:
@@ -181,9 +189,83 @@ def _load_urdu_checkpoint(directory: str) -> dict:
             "custom": False, "names": _names_from(config.id2label)}
 
 
+def _mindcare_model_dir() -> str:
+    if "MINDCARE_URDU_SER_MINDCARE_DIR" in os.environ:
+        return URDU_SER_MINDCARE_DIR
+    if _has_hf_weights(URDU_SER_MINDCARE_DIR):
+        return URDU_SER_MINDCARE_DIR
+    if os.environ.get("MINDCARE_MODEL_ROOT"):
+        return URDU_SER_MINDCARE_DIR
+    legacy_dir = os.fspath(ModelPaths().legacy_models / "urdu_ser_mindcare")
+    if _has_hf_weights(legacy_dir):
+        return legacy_dir
+    return URDU_SER_MINDCARE_DIR
+
+
+def mindcare_ser_present() -> bool:
+    """True if the repository's MindCare Urdu SER folder holds fine-tuned Hugging Face weights."""
+    return (not DISABLE_MINDCARE_SER) and _has_hf_weights(_mindcare_model_dir())
+
+
+def _load_mindcare_ser(directory: str) -> dict:
+    """Load the fine-tuned MindCare Urdu SER fully OFFLINE (AutoModelForAudioClassification + AutoFeatureExtractor,
+    local_files_only=True). Its labels must map 1:1 onto sad/anxious/angry/happy/neutral/surprise or it is rejected."""
+    from transformers import AutoFeatureExtractor, AutoModelForAudioClassification
+    from .semantic_fusion import resolve_mindcare_labels
+
+    fe = AutoFeatureExtractor.from_pretrained(directory, local_files_only=True)
+    model = AutoModelForAudioClassification.from_pretrained(directory, local_files_only=True)
+    names = resolve_mindcare_labels(model.config.id2label, directory)      # raises MindCareLabelError on any mismatch
+    dev = _device()
+    model = model.to(dev).eval()
+    half = dev.type == "cuda"
+    if half:                                       # fp16 residency on the 6 GB GPU; shared with inference.SERBackend
+        model = model.half()
+    return {"model": model, "fe": fe, "device": dev, "source": f"urdu_ser_mindcare:{directory}",
+            "custom": False, "names": names, "six_class": True, "half": half}
+
+
+_mindcare_state: Optional[dict] = None
+_mindcare_error: Optional[str] = None
+_mindcare_lock = threading.Lock()
+
+
+def _get_mindcare_state() -> Optional[dict]:
+    """Load-once cache for the MindCare checkpoint. Success AND failure are each evaluated exactly once, so an unusable
+    folder costs one warning (not one per request) and never blocks the fallback checkpoints."""
+    global _mindcare_state, _mindcare_error
+    if not mindcare_ser_present():
+        return None
+    if _mindcare_state is not None:
+        return _mindcare_state
+    if _mindcare_error is not None:
+        return None
+    with _mindcare_lock:
+        if _mindcare_state is not None:
+            return _mindcare_state
+        if _mindcare_error is not None:
+            return None
+        try:
+            model_dir = _mindcare_model_dir()
+            if model_dir != URDU_SER_MINDCARE_DIR:
+                logger.warning("MindCare Urdu SER is using the legacy model directory %s", model_dir)
+            _mindcare_state = _load_mindcare_ser(model_dir)
+            logger.info("MindCare Urdu SER loaded from %s labels=%s", model_dir, _mindcare_state["names"])
+        except Exception as exc:
+            _mindcare_error = str(exc)
+            logger.warning("MindCare Urdu SER at %s is unusable (%s); falling back to the previous Urdu checkpoints.",
+                           _mindcare_model_dir(), exc)
+    return _mindcare_state
+
+
+def mindcare_ser_ready() -> bool:
+    """True only if the MindCare 6-class checkpoint exists AND loaded with fully aligned labels."""
+    return _get_mindcare_state() is not None
+
+
 def _load_legacy_english(d: str) -> Optional[dict]:
     f = os.path.join(d, "model.safetensors")
-    if not os.path.exists(f):
+    if not is_nonempty_file(f):
         return None
     import torch
     import torch.nn as nn
@@ -216,9 +298,12 @@ def _load_legacy_english(d: str) -> Optional[dict]:
 def _try_load(lang: str, local_only: bool = False) -> Optional[dict]:
     kw_cache = dict(cache_dir=HF_CACHE_DIR, local_files_only=local_only or not ALLOW_MODEL_DOWNLOAD)
     if lang == "urdu":
+        mindcare = _get_mindcare_state()                            # 1st choice: the fine-tuned MindCare checkpoint
+        if mindcare is not None:
+            return mindcare
         d = os.path.abspath(URDU_SER_LOCAL_DIR)
         checkpoint_path = os.path.join(d, "checkpoint_best.pt")
-        if os.path.isfile(checkpoint_path):
+        if is_nonempty_file(checkpoint_path):
             try:
                 return _load_urdu_checkpoint(d)
             except AudioLabelError:
@@ -316,6 +401,8 @@ def _forward(st: dict, chunk: np.ndarray):
     if len(chunk) < TARGET_SAMPLE_RATE:                         # wav2vec2 needs >= ~1 s of context
         chunk = np.pad(chunk, (0, TARGET_SAMPLE_RATE - len(chunk)))
     x = st["fe"](chunk, sampling_rate=TARGET_SAMPLE_RATE, return_tensors="pt", padding=True)["input_values"].to(st["device"])
+    if st.get("half"):
+        x = x.half()
     with torch.no_grad():
         logits = st["model"](x) if st["custom"] else st["model"](x).logits
         return logits[0].float().cpu().numpy(), torch.softmax(logits / EMOTION_TEMPERATURE, dim=-1)[0].float().cpu().numpy()
@@ -334,6 +421,10 @@ def classify_neural(waveform: np.ndarray, language: str) -> Dict[str, float]:
         acc = p * len(ch) if acc is None else acc + p * len(ch)
         w_tot += len(ch)
     probs = acc / max(w_tot, 1e-9)
+    if st.get("six_class"):                                         # MindCare model: labels are already the six classes
+        six = {name: float(p) for name, p in zip(st["names"], probs)}
+        tot = sum(six.values()) or 1.0
+        return {name: round(v / tot, 4) for name, v in six.items()}
     raw: Dict[str, float] = {}
     for name, p in zip(st["names"], probs):
         key = _LABEL_ALIASES.get(name)
@@ -373,7 +464,8 @@ def classify_waveform(waveform: np.ndarray, language: str = "urdu", tone_wavefor
     if not get_model(language):
         msg = (f"No {language} speech-emotion checkpoint is available ({_failed.get(language)}). ")
         if language == "urdu":
-            msg += ("Train one with backend/modules/audio_emotion/train_urdu_ser.py into ./models/audio/urdu_ser_probe.joblib, "
+            msg += ("Train one with backend/modules/audio_emotion/train_urdu_ser.py and place its probe at "
+                    "model_files/audio/urdu_ser_probe.joblib, "
                     "or set MINDCARE_AUDIO_ALLOW_DOWNLOAD=1 once "
                     "to fetch the hub model. An English model is deliberately NOT used for Urdu speech.")
             return {"status": "language_not_supported", "message": msg, **common}
@@ -384,6 +476,12 @@ def classify_waveform(waveform: np.ndarray, language: str = "urdu", tone_wavefor
     except Exception as exc:
         logger.warning("Neural forward failed: %s", exc)
         return {"status": "error", "message": f"SER inference failed: {exc}", **common}
+    if _states[language].get("six_class"):
+        # MindCare 6-class model: return its six classes as-is. No 4-class DSP blend here - prosody is applied later
+        # only as a lightweight tie-breaker (semantic_fusion), and the DSP tone report is still attached via `common`.
+        top = max(neural, key=neural.get)
+        return {"status": "ok", "dominant_emotion": top, "confidence": neural[top], "probabilities": neural,
+                "backend_used": "wav2vec2_urdu_mindcare", "neural_probabilities": neural, **common}
     legacy = _states[language]["source"].startswith("legacy_english")
     w = min(max(float(os.environ.get("MINDCARE_AUDIO_NEURAL_WEIGHT", "0.55" if legacy else "1.0")), 0.0), 1.0)
     fused = {c: w * neural.get(c, 0.0) + (1 - w) * dsp["probabilities"].get(c, 0.0) for c in TARGET_4_CLASSES}

@@ -178,7 +178,11 @@ class MultimodalTriageAgent:
         else:
             audio_result = execute(
                 "audio_asr", "run_audio_asr_tool", self.run_audio_asr_tool, probe, asr, asset_id,
-                trace_reason="Audio is present and passes energy and quality checks",
+                trace_reason=(
+                    "Audio passes quality checks; speech recognition is enabled"
+                    if asr
+                    else "Audio passes quality checks; acoustic analysis runs with speech recognition disabled"
+                ),
             )
 
         audio_result = audio_result if isinstance(audio_result, dict) else {}

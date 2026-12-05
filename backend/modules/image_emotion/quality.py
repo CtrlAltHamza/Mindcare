@@ -1,15 +1,8 @@
 """
-modules/image_emotion/quality.py — Frame/crop quality gating.
-
-Emotion classifiers are unreliable on blurry, over/under-exposed, or
-tiny face crops — and silently returning a confident-looking prediction
-on garbage input is exactly the kind of "unfakable" overconfidence this
-project needs to avoid. This module scores crop quality with real,
-cheap OpenCV metrics and lets the caller decide whether to trust,
-downweight, or skip a given frame's prediction.
+modules/image_emotion/quality.py — Face-crop quality gate.
+Checks resolution, blur, and brightness to flag low-quality crops before emotion scoring.
 """
 from dataclasses import dataclass
-from typing import Optional
 
 import cv2
 import numpy as np
@@ -19,6 +12,7 @@ from .config import MIN_BLUR_VARIANCE, MIN_BRIGHTNESS, MAX_BRIGHTNESS, MIN_FACE_
 
 @dataclass
 class QualityReport:
+    """Quality metrics and pass/fail flags for a face crop."""
     blur_variance: float
     brightness_mean: float
     width: int
@@ -28,6 +22,7 @@ class QualityReport:
 
 
 def assess_crop_quality(face_crop_bgr: np.ndarray) -> QualityReport:
+    """Evaluate blur variance, brightness, and size of a BGR face crop."""
     reasons = []
     if face_crop_bgr is None or face_crop_bgr.size == 0:
         return QualityReport(0.0, 0.0, 0, 0, False, ["empty_crop"])
@@ -50,7 +45,8 @@ def assess_crop_quality(face_crop_bgr: np.ndarray) -> QualityReport:
     return QualityReport(
         blur_variance=round(blur_var, 1),
         brightness_mean=round(brightness, 1),
-        width=w, height=h,
+        width=w,
+        height=h,
         is_acceptable=(len(reasons) == 0),
         reasons=reasons,
     )

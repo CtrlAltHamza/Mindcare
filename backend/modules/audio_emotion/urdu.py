@@ -20,6 +20,8 @@ from typing import Dict, Optional, Tuple
 
 import numpy as np
 
+from .config import ASR_MIN_CONFIDENCE, HF_CACHE_DIR
+
 logger = logging.getLogger("mindcare.audio_emotion.urdu")
 
 TARGET_SR = 16000
@@ -187,7 +189,7 @@ class WhisperEngine:
 
             try:
                 import whisper  # type: ignore
-                self.model = whisper.load_model(self.size, download_root="./hf_cache")
+                self.model = whisper.load_model(self.size, download_root=HF_CACHE_DIR)
                 self.backend = "openai-whisper"
                 logger.info("Urdu ASR: openai-whisper-%s ready.", self.size)
                 return
@@ -610,23 +612,34 @@ def enrich_audio_result(waveform: np.ndarray, sr: int,
         asr = get_asr().transcribe(waveform, sr)
         out["transcript"] = asr
         text = asr.get("text", "")
+        confidence = asr.get("asr_confidence")
+        try:
+            low_confidence = asr.get("low_confidence") is True or (
+                confidence is not None and float(confidence) < ASR_MIN_CONFIDENCE
+            )
+        except (TypeError, ValueError):
+            low_confidence = asr.get("low_confidence") is True
     except Exception as exc:
         out["transcript"] = {"available": False, "text": "", "error": str(exc)}
         text = ""
+        low_confidence = True
+    semantic_text = "" if low_confidence else text
+    out["semantic_text"] = semantic_text
+    out["semantic_fusion_excluded"] = bool(text and low_confidence)
 
     # 6b. Normalize + safety + sentiment
     try:
-        norm_text = normalize_urdu(text) if text else ""
+        norm_text = normalize_urdu(semantic_text) if semantic_text else ""
         out["captured_text"] = text
         out["normalized_text"] = norm_text
         hit = safety_hit(text) if text else False
         out["safety_hit"] = hit
         out["safety_notice"] = SAFETY_NOTICE if hit else None
 
-        if text:
+        if semantic_text:
             try:
                 from modules.text.urdu_sentiment import analyze_urdu_sentiment
-                out["urdu_sentiment"] = analyze_urdu_sentiment(text)
+                out["urdu_sentiment"] = analyze_urdu_sentiment(semantic_text)
             except Exception as e:
                 out["urdu_sentiment"] = None
                 out["urdu_sentiment_error"] = str(e)
@@ -653,7 +666,7 @@ def enrich_audio_result(waveform: np.ndarray, sr: int,
     # 6d. Transcript-tone fusion
     try:
         ser_probs = (existing or {}).get("probabilities", {}) or {}
-        transcript_text = out.get("transcript", {}).get("text", "")
+        transcript_text = semantic_text
         if ser_probs:
             out["emotion_fusion"] = fuse_emotion(
                 ser_probs, transcript_text,

@@ -11,3 +11,5 @@ flask
 flask-cors
 python-dotenv
 joblib
+
+netron tensorboard yellowbrick shap lime matplotlib scikit-learn onnx

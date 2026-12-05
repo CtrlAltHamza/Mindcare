@@ -28,13 +28,20 @@ yarn-error.log*
 # Datasets, Media & HF Cache
 # =========================
 uploads/
+test_videos/
 hf_cache/
 .cache/
 *.mp4
 *.wav
 *.mp3
+*.m4a
+*.ogg
 *.webm
+*.mov
+*.avi
+*.mkv
 *.zip
+*.aria2
 *.tar.gz
 data/*.csv
 !eval/datasets/manifests/*.csv
@@ -53,6 +60,8 @@ mp_models/
 *.tflite
 *.task
 *.pkl
+*.joblib
+models/text_xlmr/tokenizer.json
 
 # Keep lightweight calibrated Urdu SER probe (120 KB) & model plots
 !models/
@@ -64,13 +73,25 @@ mp_models/
 # Local Databases, Logs & Secrets
 # =========================
 *.db
+*.db-shm
+*.db-wal
 *.sqlite
 *.sqlite3
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite3-shm
+*.sqlite3-wal
+test_outputs/
+/backend/_mcp_test.txt
+/backend/response.json
+/response.json
+/docs/mindcare_junit.xml
+/downlao.py
 logs/
 *.log
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
 
 # =========================
 # OS, IDE & Clutter
@@ -79,6 +100,28 @@ logs/
 Thumbs.db
 .vscode/
 .idea/
+.aistudio/
+/Mindcare_Frontend/metadata.json
 _archive/
 New folder/
 smart_room_sessions/
+
+# Ignore legacy/training model directories (active artifacts live in model_files/)
+/models/
+/artifacts/
+/image_retrain-artifacts/
+/mindcare_outputs/
+/MindCare_Retraining_Artifacts/
+/mindcare_dual_sweep_outputs/
+/mindcare_models_release/
+/onnx_files/
+/_archive/
+/hf_cache/
+.venv/
+__pycache__/
+*.pyc
+
+# Explicitly allow centralized release artifacts
+!model_files/
+!model_files/**
+!.gitattributes

@@ -1310,3 +1310,64 @@
     50% { opacity: 0.4; }
     100% { opacity: 1; }
 }
+
+
+/* ── XAI overlays: annotated facial landmark map + vocal spectrogram heatmap ───────────────── */
+.clinical-dashboard__xai-figure {
+    margin: 14px 0 0;
+    padding: 0;
+}
+
+.clinical-dashboard__xai-figure img {
+    display: block;
+    width: 100%;
+    height: auto;
+    border-radius: 8px;
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    background: #0b1220;
+}
+
+.clinical-dashboard__xai-figure--audio img {
+    max-width: 560px;
+    aspect-ratio: 560 / 200;
+}
+
+.clinical-dashboard__xai-figure figcaption {
+    margin-top: 6px;
+    font-size: 11px;
+    line-height: 1.45;
+    color: #64748b;
+}
+
+@media print {
+    .clinical-dashboard__xai-figure {
+        break-inside: avoid;
+        page-break-inside: avoid;
+        margin-top: 8pt;
+    }
+
+    .clinical-dashboard__xai-figure img {
+        width: 100%;
+        max-width: 100%;
+        height: auto;
+        border-radius: 0;
+        border: 0.5pt solid #94a3b8;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+        image-rendering: -webkit-optimize-contrast;
+    }
+
+    .clinical-dashboard__xai-figure--face img {
+        max-height: 95mm;
+        object-fit: contain;
+    }
+
+    .clinical-dashboard__xai-figure--audio img {
+        max-width: 100%;
+    }
+
+    .clinical-dashboard__xai-figure figcaption {
+        font-size: 8pt;
+        color: #334155;
+    }
+}

@@ -203,3 +203,16 @@ def compute_temporal_features(track: Track) -> Dict[str, Optional[float]]:
         "movement_speed_px_per_sec": round(speed, 2),
         "pacing_index": round(pacing_index, 4),
     }
+
+
+def compute_body_kinematics(
+    landmarks: Optional[dict],
+    track: Optional[Track] = None,
+) -> Dict[str, Optional[float]]:
+    """Combine available static pose measurements and optional track kinematics."""
+    features = compute_static_pose_features(landmarks)
+    if track is None:
+        features.update({"movement_speed_px_per_sec": None, "pacing_index": None})
+    else:
+        features.update(compute_temporal_features(track))
+    return features

@@ -872,6 +872,18 @@ export default function ClinicalDashboard({
         || transcriptText(audioResult.asr?.text);
     const visualDescription = formatText(clinicalReport?.visual_description)
         || formatText(visionResult.visual_description);
+    // XAI overlays rendered by the backend. Only inline image data: URIs are accepted as <img> sources.
+    const safeImageUri = (...values) => values.find(
+        value => typeof value === 'string' && /^data:image\/(png|jpeg);base64,/.test(value)
+    ) || '';
+    const annotatedFaceUri = safeImageUri(
+        clinicalReport?.annotated_face_b64_uri,
+        visionResult.annotated_face_b64_uri
+    );
+    const audioHeatmapUri = safeImageUri(
+        clinicalReport?.audio_heatmap_b64_uri,
+        audioResult.audio_heatmap_b64_uri
+    );
     const journalEntry = textResult.transcribed_from_audio
         ? 'Analyzed from spoken audio transcript'
         : (formatText(firstValue(textResult.input_text, textResult.text, clinicalReport?.journal_text)) || 'No journal entry submitted');
@@ -1186,6 +1198,33 @@ export default function ClinicalDashboard({
                                     <ul className="clinical-dashboard__evidence-list">
                                         {getEvidence(channel).map((item, index) => <li key={`${channel.key}-${index}`}>{item}</li>)}
                                     </ul>
+                                    {channel.key === 'vision' && annotatedFaceUri && (
+                                        <figure className="clinical-dashboard__xai-figure clinical-dashboard__xai-figure--face">
+                                            <img
+                                                src={annotatedFaceUri}
+                                                alt="Annotated facial landmark map showing the face box, lip contour, eyebrow arches, eye contours and inner-brow tension zone"
+                                            />
+                                            <figcaption>
+                                                <strong>Annotated Facial Landmark Map.</strong>{' '}
+                                                Mouth outline: emerald = corners lifted, amber = corners downturned, cyan = neutral.
+                                                Rose zone = inner-brow tension region. A geometric aid for professional review, not a measured action-unit score.
+                                            </figcaption>
+                                        </figure>
+                                    )}
+                                    {channel.key === 'audio' && audioHeatmapUri && (
+                                        <figure className="clinical-dashboard__xai-figure clinical-dashboard__xai-figure--audio">
+                                            <img
+                                                src={audioHeatmapUri}
+                                                width="560"
+                                                height="200"
+                                                alt="Vocal acoustic spectrogram heatmap with the voiced pitch contour and pause markers"
+                                            />
+                                            <figcaption>
+                                                <strong>Vocal Acoustic Spectrogram Heatmap.</strong>{' '}
+                                                Mel spectrogram with the voiced pitch (F0) contour in cyan and pauses shaded amber. Descriptive only.
+                                            </figcaption>
+                                        </figure>
+                                    )}
                                 </section>
                             );
                         })}

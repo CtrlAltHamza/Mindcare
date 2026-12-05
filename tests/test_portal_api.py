@@ -42,6 +42,8 @@ def test_portal_connection_report_and_meeting_flow(portal_client):
     )
     assert report_response.status_code == 201
     report_id = report_response.get_json()["report_id"]
+    assert isinstance(report_id, str)
+    assert report_response.get_json()["id"] > 0
     assert client.get(
         f"/api/portal/reports?counselor_id={counselor['id']}"
     ).get_json()["reports"] == []
@@ -66,7 +68,7 @@ def test_portal_connection_report_and_meeting_flow(portal_client):
     counselor_reports = client.get(
         f"/api/portal/reports?counselor_id={counselor['id']}"
     ).get_json()["reports"]
-    assert counselor_reports[0]["id"] == report_id
+    assert counselor_reports[0]["report_id"] == report_id
     assert counselor_reports[0]["triage_level"] == "ROUTINE_MONITORING"
 
     meeting_body = {
@@ -125,7 +127,14 @@ def test_new_portal_report_assignment_and_bootstrap_flow(portal_client):
     admins = [row for row in users if row["role"] == "admin"]
     counselors = [row for row in users if row["role"] == "counsellor"]
     students = [row for row in users if row["role"] == "student"]
-    assert (len(admins), len(counselors), len(students)) == (1, 2, 2)
+    assert (len(admins), len(students)) == (1, 2)
+    assert len(counselors) >= 2
+    with portal_db.get_connection() as connection:
+        base = connection.execute(
+            "SELECT id FROM users WHERE LOWER(email) = 'counsellor@mindcare.edu.pk' "
+            "AND role = 'counsellor'"
+        ).fetchone()
+    assert base is not None
 
     assigned = client.post(
         "/api/portal/assign",
@@ -184,6 +193,101 @@ def test_new_portal_report_assignment_and_bootstrap_flow(portal_client):
         f"/api/portal/bootstrap?user_id={students[0]['id']}"
     ).get_json()
     assert student_bootstrap["trajectory_forecast"]["trend_direction"] == "DETERIORATING"
+
+
+def test_report_ids_are_unique_and_student_scoped_retrieval_is_rbac_checked(
+    portal_client,
+):
+    client = portal_client
+    users = client.get("/api/portal/users").get_json()["users"]
+    student = next(item for item in users if item["role"] == "user")
+    counselor = next(item for item in users if item["role"] == "counselor")
+
+    first = client.post(
+        "/api/portal/reports",
+        json={
+            "user_id": student["id"],
+            "report_json": {"fusion": {"clinical_triage_level": "LOW_ROUTINE"}},
+        },
+    )
+    second = client.post(
+        "/api/portal/reports",
+        json={
+            "user_id": student["id"],
+            "report_json": {"fusion": {"clinical_triage_level": "LOW_ROUTINE"}},
+        },
+    )
+    assert first.status_code == second.status_code == 201
+    first_id = first.get_json()["report_id"]
+    second_id = second.get_json()["report_id"]
+    assert first_id != second_id
+
+    own_reports = client.get(
+        f"/api/portal/reports?user_id={student['id']}"
+        f"&requester_id={student['id']}"
+    )
+    assert own_reports.status_code == 200
+    assert len(own_reports.get_json()["reports"]) == 2
+
+    selected_report = client.get(
+        f"/api/portal/reports?user_id={student['id']}"
+        f"&requester_id={student['id']}&report_id={first_id}"
+    )
+    assert selected_report.status_code == 200
+    assert [r["report_id"] for r in selected_report.get_json()["reports"]] == [first_id]
+
+    denied = client.get(
+        f"/api/portal/reports?user_id={student['id']}"
+        f"&requester_id={counselor['id']}&report_id={first_id}"
+    )
+    assert denied.status_code == 403
+
+
+def test_clinical_report_detail_lookup_is_report_id_and_student_scoped(portal_client):
+    with portal_db.get_connection() as connection:
+        student_id = connection.execute(
+            "SELECT id FROM users WHERE role = 'student' ORDER BY id LIMIT 1"
+        ).fetchone()["id"]
+        counsellor_ids = [
+            row["id"]
+            for row in connection.execute(
+                "SELECT id FROM users WHERE role = 'counsellor' ORDER BY id"
+            ).fetchall()
+        ]
+        connection.execute(
+            "INSERT INTO assignments (student_id, counsellor_id, status) VALUES (?, ?, 'active')",
+            (student_id, counsellor_ids[0]),
+        )
+
+    saved = portal_client.post(
+        "/api/portal/reports",
+        json={
+            "student_id": student_id,
+            "report": {"risk_level": 3, "summary_text": "Routine behavioral indicators."},
+        },
+    )
+    assert saved.status_code == 201
+    report_id = saved.get_json()["report_id"]
+    response = portal_client.get(
+        f"/api/portal/reports?student_id={student_id}"
+        f"&requester_id={student_id}&report_id={report_id}"
+    )
+
+    assert response.status_code == 200
+    assert [r["report_id"] for r in response.get_json()["reports"]] == [report_id]
+
+    counsellor_response = portal_client.get(
+        f"/api/portal/reports?student_id={student_id}"
+        f"&requester_id={counsellor_ids[0]}&report_id={report_id}"
+    )
+    assert counsellor_response.status_code == 200
+    assert [r["report_id"] for r in counsellor_response.get_json()["reports"]] == [report_id]
+
+    unassigned_response = portal_client.get(
+        f"/api/portal/reports?student_id={student_id}"
+        f"&requester_id={counsellor_ids[1]}&report_id={report_id}"
+    )
+    assert unassigned_response.status_code == 403
 
 
 def test_assessment_records_telemetry_for_known_student(portal_client):

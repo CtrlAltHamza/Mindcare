@@ -24,14 +24,17 @@ from PIL import Image
 
 from .clinical_metrics import compute_visual_clinical_indicators
 from .config import (
-    DIAGNOSTIC_DISCLAIMER, EMOTION_LABELS, ENHANCE_ENABLED,
-    ENHANCE_TARGET_BRIGHTNESS, MAX_IMAGE_SIZE_BYTES, MIN_PREDICTION_CONFIDENCE,
+    AMBIGUITY_MARGIN_THRESHOLD, AU_ACTIVE_MIN_INTENSITY, DIAGNOSTIC_DISCLAIMER,
+    EMOTION_LABELS, HAND_FACE_OCCLUSION_DISTANCE_THRESHOLD,
+    LOW_CONFIDENCE_THRESHOLD, LOW_RESOLUTION_FACE_SIZE_PX, MAX_IMAGE_SIZE_BYTES,
+    MIN_PREDICTION_CONFIDENCE,
     SUPPORTED_IMAGE_FORMATS, SUPPORTED_VIDEO_FORMATS, TRACK_HISTORY_WINDOW,
     TRACK_IOU_MATCH_THRESHOLD, TRACK_MAX_MISSED_FRAMES, VIDEO_SAMPLE_FPS,
 )
 from .detector import FaceBox, FaceDetector, crop_face_padded
 from .rppg import estimate_rppg_hrv, resize_bounded
 from .quality import assess_crop_quality
+from ..fusion.calibration import bounded_temperature, temperature_scale_probabilities
 
 logger = logging.getLogger("mindcare.image_emotion.predictor")
 
@@ -40,9 +43,213 @@ _detector_lock = threading.Lock()
 
 _RPPG_MAX_FRAMES = 900  # cap sampled frames held in memory for the rPPG branch
 
+AU_DESCRIPTIONS = {
+    "AU01": ("eyebrows", "inner brow raise"),
+    "AU02": ("eyebrows", "outer brow raise"),
+    "AU04": ("eyebrows", "brow lowering"),
+    "AU05": ("eyes", "upper eyelid raise"),
+    "AU06": ("eyes", "cheek raise / crow's-feet"),
+    "AU07": ("eyes", "eyelid tightening"),
+    "AU09": ("nose", "nose wrinkling"),
+    "AU12": ("mouth", "lip-corner pull"),
+    "AU15": ("mouth", "lip-corner depression"),
+    "AU17": ("mouth", "chin raise"),
+    "AU20": ("mouth", "lip stretch"),
+    "AU23": ("mouth", "lip tightening"),
+    "AU26": ("mouth", "jaw drop"),
+    "AU43": ("eyes", "eyelid closure / eyes closing"),
+}
+
+EXPECTED_AUS_BY_EMOTION = {
+    "anger": {"AU04", "AU05", "AU07", "AU23"},
+    "disgust": {"AU09"},
+    "fear": {"AU01", "AU02", "AU04", "AU05", "AU07", "AU20", "AU26"},
+    "happy": {"AU06", "AU12"},
+    "neutral": set(),
+    "sad": {"AU01", "AU04", "AU15", "AU17"},
+    "surprise": {"AU01", "AU02", "AU05", "AU26"},
+}
+
+_LOWER_FACE_AUS = {"AU15", "AU17", "AU23", "AU26"}
+_VISUAL_STERN_GUARD = os.environ.get("MINDCARE_VISUAL_STERN_GUARD", "1") != "0"
+_VISUAL_STERN_MAX_SHIFT = float(os.environ.get("MINDCARE_STERN_MAX_SHIFT", "0.60"))
+_VISUAL_STERN_NO_AU_SHIFT = float(os.environ.get("MINDCARE_STERN_NO_AU_SHIFT", "0.30"))
+_VISUAL_STERN_MIN_ANGER = 0.35
+_VISUAL_ANGER_SUPPORT_FULL = 0.30
+
 
 class ImageValidationError(ValueError):
     pass
+
+
+def _explain_prediction(
+    emotion: str,
+    probs: dict,
+    au_data: dict,
+    attn_regions: dict | None = None,
+) -> dict:
+    """Describe active AU and ViT attention evidence for the selected emotion."""
+    clean_probs = []
+    for value in (probs or {}).values():
+        if value is None or isinstance(value, bool):
+            continue
+        try:
+            fval = float(value)
+        except (TypeError, ValueError):
+            continue
+        if np.isfinite(fval):
+            clean_probs.append(fval)
+
+    ranked_probs = sorted(clean_probs, reverse=True)
+    top1_prob = ranked_probs[0] if ranked_probs else 0.0
+    top2_prob = ranked_probs[1] if len(ranked_probs) > 1 else 0.0
+    confidence_margin = top1_prob - top2_prob
+
+    expected_aus = EXPECTED_AUS_BY_EMOTION.get(str(emotion).lower(), set())
+    supporting_features = []
+    conflicting_features = []
+    regions_order = ("eyebrows", "eyes", "nose", "mouth")
+    region_evidence = {region: 0.0 for region in regions_order}
+
+    au_payload = au_data if isinstance(au_data, dict) else {}
+    aus = au_payload.get("aus") if isinstance(au_payload.get("aus"), dict) else {}
+    low_confidence_aus = set(au_payload.get("low_confidence_aus") or [])
+
+    for au, (region, feature) in AU_DESCRIPTIONS.items():
+        if au in low_confidence_aus or region not in region_evidence:
+            continue
+        raw_intensity = aus.get(au)
+        if raw_intensity is None or isinstance(raw_intensity, bool):
+            continue
+        try:
+            intensity = float(raw_intensity)
+        except (TypeError, ValueError):
+            continue
+        if not np.isfinite(intensity) or intensity < AU_ACTIVE_MIN_INTENSITY:
+            continue
+
+        supports_predicted = au in expected_aus
+        item = {
+            "au": au,
+            "region": region,
+            "feature": feature,
+            "intensity": round(intensity, 4),
+            "supports_predicted": supports_predicted,
+        }
+        if supports_predicted:
+            supporting_features.append(item)
+            region_evidence[region] += intensity
+        else:
+            conflicting_features.append(item)
+            region_evidence[region] += 0.35 * intensity
+
+    attention_aliases = {
+        "brows_forehead": "eyebrows",
+        "mouth_jaw": "mouth",
+    }
+    if isinstance(attn_regions, dict):
+        for key, value in attn_regions.items():
+            region = attention_aliases.get(key, key)
+            if region not in region_evidence or value is None or isinstance(value, bool):
+                continue
+            try:
+                weight = float(value)
+            except (TypeError, ValueError):
+                continue
+            if np.isfinite(weight) and weight > 0.0:
+                region_evidence[region] += 0.5 * weight
+
+    total_evidence = sum(region_evidence.values())
+    if total_evidence > 0.0:
+        normalized_regions = {
+            region: score / total_evidence
+            for region, score in region_evidence.items()
+        }
+    else:
+        normalized_regions = {region: 0.0 for region in regions_order}
+
+    primary_regions = [
+        {"region": region, "score": round(min(1.0, max(0.0, score)), 4)}
+        for region, score in sorted(
+            normalized_regions.items(),
+            key=lambda item: (-item[1], item[0]),
+        )
+    ]
+    supporting_features.sort(key=lambda item: (-item["intensity"], item["au"]))
+    conflicting_features.sort(key=lambda item: (-item["intensity"], item["au"]))
+
+    def describe_features(features):
+        return ", ".join(
+            f"{item['feature']} ({item['au']}={item['intensity']:.2f})"
+            for item in features[:2]
+        )
+
+    summary = f"Predicted '{emotion}'"
+    if supporting_features:
+        summary += f" driven by {describe_features(supporting_features)}"
+    else:
+        summary += " with no active expected AU cues"
+    if conflicting_features:
+        summary += f"; conflicting cues: {describe_features(conflicting_features)}"
+    summary += "."
+
+    tight_margin = confidence_margin < AMBIGUITY_MARGIN_THRESHOLD
+    low_confidence = top1_prob < LOW_CONFIDENCE_THRESHOLD
+    occluded_regions = au_payload.get("occluded_regions") or []
+    lower_face_occluded = "lower_face" in occluded_regions
+    low_resolution = bool(au_payload.get("low_resolution"))
+
+    max_support = supporting_features[0]["intensity"] if supporting_features else 0.0
+    max_conflict = conflicting_features[0]["intensity"] if conflicting_features else 0.0
+    strong_conflict = (
+        max_conflict >= 0.50
+        and max_conflict > max_support + 0.15
+        and not (top1_prob >= 0.70 and confidence_margin >= AMBIGUITY_MARGIN_THRESHOLD)
+    )
+
+    reliability_notes = []
+    if lower_face_occluded:
+        reliability_notes.append(
+            "Possible lower-face/hand occlusion; mouth and jaw AU cues were suppressed."
+        )
+    if low_resolution:
+        reliability_notes.append(
+            f"Face resolution is below {LOW_RESOLUTION_FACE_SIZE_PX}px; AU reliability is reduced."
+        )
+    if tight_margin:
+        reliability_notes.append(
+            f"Top-two probability margin is tight ({confidence_margin:.2f}); class separation is uncertain."
+        )
+    if low_confidence:
+        reliability_notes.append(
+            f"Top class probability is below the {LOW_CONFIDENCE_THRESHOLD:.2f} confidence indicator threshold."
+        )
+    if conflicting_features:
+        reliability_notes.append("Active AU cues conflict with the selected emotion.")
+    if reliability_notes:
+        summary += " Reliability caveats: " + " ".join(reliability_notes)
+
+    is_ambiguous = bool(
+        tight_margin
+        or low_confidence
+        or lower_face_occluded
+        or low_resolution
+        or strong_conflict
+    )
+
+    return {
+        "summary": summary,
+        "confidence_margin": round(confidence_margin, 4),
+        "ambiguous": is_ambiguous,
+        "occlusion_warning": (
+            "Possible lower-face/hand occlusion; mouth and jaw AU cues were suppressed."
+            if lower_face_occluded else None
+        ),
+        "reliability_notes": reliability_notes,
+        "primary_regions": primary_regions,
+        "supporting_features": supporting_features,
+        "conflicting_features": conflicting_features,
+    }
 
 
 def _get_detector() -> FaceDetector:
@@ -78,6 +285,7 @@ def _empty_result(reason: str, num_faces: int = 0, faces: Optional[list] = None)
         "confidence": 0.0,
         "probabilities": {},
         "attention_regions": None,
+        "explanation": None,
         "faces": faces or [],
         "reason": reason,
         "timestamp": _utc(),
@@ -86,6 +294,7 @@ def _empty_result(reason: str, num_faces: int = 0, faces: Optional[list] = None)
         "au": {"available": False, "reason": "no_face"},
         "clinical_indicators": _empty_clinical_indicators(),
         "observation_report": None,
+        "visual_reliability": 0.0,
     }
 
 
@@ -121,10 +330,115 @@ def _load_image_bgr_from_bytes(raw: bytes) -> np.ndarray:
 def _pose_for(image_bgr: np.ndarray, box: FaceBox) -> dict:
     try:
         from .pose import compute_static_pose_features, extract_pose_landmarks
-        return compute_static_pose_features(extract_pose_landmarks(image_bgr, box)) or {}
+        landmarks = extract_pose_landmarks(image_bgr, box)
+        features = compute_static_pose_features(landmarks) or {}
+        features["_lower_face_hand_occlusion"] = _has_hand_near_lower_face(landmarks, box)
+        return features
     except Exception as exc:
         logger.debug("Pose unavailable: %s", exc)
         return {}
+
+
+def _has_hand_near_lower_face(landmarks: Optional[dict], box: FaceBox) -> bool:
+    if not isinstance(landmarks, dict):
+        return False
+    x_min, x_max = box.x - 0.15 * box.w, box.x + 1.15 * box.w
+    y_min, y_max = box.y + 0.45 * box.h, box.y + 1.15 * box.h
+    for wrist in (landmarks.get("left_wrist"), landmarks.get("right_wrist")):
+        if wrist is None:
+            continue
+        try:
+            x, y = float(wrist[0]), float(wrist[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if np.isfinite(x) and np.isfinite(y) and x_min <= x <= x_max and y_min <= y <= y_max:
+            return True
+    return False
+
+
+def _apply_au_reliability(au_data: dict, box: FaceBox, pose_data: dict) -> dict:
+    """Mask AUs that are unreliable at low resolution or during lower-face occlusion."""
+    data = dict(au_data) if isinstance(au_data, dict) else {}
+    aus = dict(data.get("aus") or {})
+    proxies = dict(data.get("geometric_proxies") or {})
+    width, height = max(0, int(box.w)), max(0, int(box.h))
+    low_resolution = min(width, height) < LOW_RESOLUTION_FACE_SIZE_PX
+
+    hand_near_lower_face = bool((pose_data or {}).get("_lower_face_hand_occlusion"))
+    distance = (pose_data or {}).get("min_wrist_to_face_dist_norm")
+    if not hand_near_lower_face and distance is not None:
+        try:
+            hand_near_lower_face = (
+                np.isfinite(float(distance))
+                and float(distance) < HAND_FACE_OCCLUSION_DISTANCE_THRESHOLD
+            )
+        except (TypeError, ValueError):
+            pass
+
+    occluded_regions = list(data.get("occluded_regions") or [])
+    if hand_near_lower_face and "lower_face" not in occluded_regions:
+        occluded_regions.append("lower_face")
+
+    low_confidence_aus = set(data.get("low_confidence_aus") or [])
+    if low_resolution:
+        low_confidence_aus.update(
+            name for name, value in {**aus, **proxies}.items() if value is not None
+        )
+        for name in aus:
+            aus[name] = None
+        for name in proxies:
+            proxies[name] = None
+    elif hand_near_lower_face:
+        low_confidence_aus.update(
+            name for name in _LOWER_FACE_AUS if name in aus or name in proxies
+        )
+        for name in _LOWER_FACE_AUS:
+            if name in aus:
+                aus[name] = None
+            if name in proxies:
+                proxies[name] = None
+
+    try:
+        reliability = float(data.get("landmark_reliability", 1.0))
+    except (TypeError, ValueError):
+        reliability = 1.0
+    if not np.isfinite(reliability):
+        reliability = 0.0
+    if not data.get("available"):
+        reliability = 0.0
+    reliability = min(
+        reliability,
+        min(width, height) / float(LOW_RESOLUTION_FACE_SIZE_PX),
+    )
+    if hand_near_lower_face:
+        reliability *= 0.7
+
+    active = [
+        item for item in data.get("active_aus", [])
+        if isinstance(item, dict) and item.get("name") not in low_confidence_aus
+    ]
+    valid_values = [value for value in aus.values() if value is not None]
+    if not valid_values:
+        valid_values = [value for value in proxies.values() if value is not None]
+
+    data.update({
+        "aus": aus,
+        "occluded_regions": occluded_regions,
+        "low_confidence_aus": sorted(low_confidence_aus),
+        "landmark_reliability": round(max(0.0, min(1.0, reliability)), 4),
+        "low_resolution": low_resolution,
+        "face_resolution_px": [width, height],
+        "active_aus": active,
+    })
+    if "geometric_proxies" in data:
+        data["geometric_proxies"] = proxies
+    summary = dict(data.get("summary") or {})
+    summary["n_active"] = len(active)
+    summary["mean_intensity"] = (
+        round(float(np.mean(valid_values)), 4) if valid_values else None
+    )
+    data["summary"] = summary
+    return data
 
 
 def _au_for(image_bgr: np.ndarray, box: FaceBox) -> dict:
@@ -168,18 +482,32 @@ def _build_observation_report(
     pose: dict,
     emotion: Optional[str],
     confidence: float,
-    clinical_indicators: dict,
+    clinical_indicators: Optional[dict],
 ) -> dict:
     """
     Packages observable facial/body signals and fused behavioral indicators
     for a clinician to interpret, plus structured indicator descriptions and
     non-diagnostic screening correlations for audio/text cross-comparison.
     """
-    flat = float(clinical_indicators.get("affective_flatness", clinical_indicators.get("Flatness", 0.0)))
-    slump = float(clinical_indicators.get("psychomotor_slumping", clinical_indicators.get("Slumping", 0.0)))
-    mask = float(clinical_indicators.get("masked_affect", clinical_indicators.get("MaskedSmile", 0.0)))
-    tension = float(clinical_indicators.get("facial_tension", clinical_indicators.get("Tension", 0.0)))
-    aus = au.get("aus", {}) if au else {}
+    indicators = clinical_indicators if isinstance(clinical_indicators, dict) else {}
+    au_data = au if isinstance(au, dict) else {}
+    pose_data = pose if isinstance(pose, dict) else {}
+
+    def indicator_value(primary: str, alias: str) -> float:
+        value = indicators.get(primary)
+        if value is None:
+            value = indicators.get(alias)
+        try:
+            value = float(value) if value is not None else 0.0
+        except (TypeError, ValueError):
+            return 0.0
+        return value if np.isfinite(value) else 0.0
+
+    flat = indicator_value("affective_flatness", "Flatness")
+    slump = indicator_value("psychomotor_slumping", "Slumping")
+    mask = indicator_value("masked_affect", "MaskedSmile")
+    tension = indicator_value("facial_tension", "Tension")
+    aus = au_data.get("aus") or {}
 
     descriptions: List[str] = []
     possible_conditions: List[Dict[str, str]] = []
@@ -189,6 +517,37 @@ def _build_observation_report(
     conf_tier = "high" if confidence >= 0.70 else ("moderate" if confidence >= 0.50 else "low/ambiguous")
     descriptions.append(
         f"Primary observed facial expression is '{emo_label}' with {conf_tier} confidence ({confidence:.2f})."
+    )
+    probabilities = (
+        primary_face.get("emotion_raw", {}).get("probabilities", {})
+        if isinstance(primary_face.get("emotion_raw"), dict) else {}
+    )
+    ranked_probabilities = sorted(
+        (float(value) for value in probabilities.values()),
+        reverse=True,
+          )
+    confidence_margin = (
+        ranked_probabilities[0] - ranked_probabilities[1]
+        if len(ranked_probabilities) > 1 else 0.0
+    )
+    reliability_notes = []
+    if "lower_face" in (au_data.get("occluded_regions") or []):
+        reliability_notes.append(
+            "Possible lower-face/hand occlusion; mouth and jaw AU cues were suppressed."
+        )
+    if au_data.get("low_resolution"):
+        reliability_notes.append(
+            f"Face resolution is below {LOW_RESOLUTION_FACE_SIZE_PX}px; AU reliability is reduced."
+        )
+    if confidence_margin < AMBIGUITY_MARGIN_THRESHOLD:
+        reliability_notes.append(
+            f"Top-two probability margin is tight ({confidence_margin:.2f}); emotion class separation is uncertain."
+        )
+    if reliability_notes:
+        descriptions.extend(reliability_notes)
+    occlusion_warning = (
+        "Possible lower-face/hand occlusion; mouth and jaw AU cues were suppressed."
+        if "lower_face" in (au_data.get("occluded_regions") or []) else None
     )
 
     # 1. Affective Flatness
@@ -278,23 +637,25 @@ def _build_observation_report(
         "emotion_confidence": round(confidence, 3),
         "clinical_indicators": clinical_indicators,
         "indicator_descriptions": descriptions,
+        "occlusion_warning": occlusion_warning,
+        "reliability_notes": reliability_notes,
         "possible_conditions": possible_conditions,
         "cross_modal_checks": cross_modal_checks,
         "printable_report": "\n".join(printable_lines),
         "facial_action_units": {
-            "available": au.get("available", False),
-            "n_active": au.get("summary", {}).get("n_active", 0),
-            "mean_intensity": au.get("summary", {}).get("mean_intensity"),
-            "active": au.get("active_aus", []),
+            "available": au_data.get("available", False),
+            "n_active": (au_data.get("summary") or {}).get("n_active", 0),
+            "mean_intensity": (au_data.get("summary") or {}).get("mean_intensity"),
+            "active": au_data.get("active_aus", []),
             "note": "Action Units are FACS-standard facial muscle measurements; "
                     "interpretation is for a qualified professional.",
         },
         "body_kinematics": {
-            "torso_flexion_deg": pose.get("torso_flexion_deg"),
-            "shoulder_symmetry_deg": pose.get("shoulder_symmetry_deg"),
-            "min_wrist_to_face_dist_norm": pose.get("min_wrist_to_face_dist_norm"),
+            "torso_flexion_deg": pose_data.get("torso_flexion_deg"),
+            "shoulder_symmetry_deg": pose_data.get("shoulder_symmetry_deg"),
+            "min_wrist_to_face_dist_norm": pose_data.get("min_wrist_to_face_dist_norm"),
         },
-        "quality_flags": primary_face.get("quality", {}).get("reasons", []),
+        "quality_flags": (primary_face.get("quality") or {}).get("reasons", []),
         "clinician_note_template": (
             "Observed: emotion={emo} (conf={conf:.2f}); "
             "flatness={flat:.2f}; slumping={slump:.2f}; masked_affect={mask:.2f}; "
@@ -306,38 +667,36 @@ def _build_observation_report(
             flat=flat,
             slump=slump,
             mask=mask,
-            n_au=au.get("summary", {}).get("n_active", 0),
-            tf=pose.get("torso_flexion_deg"),
+            n_au=(au_data.get("summary") or {}).get("n_active", 0),
+            tf=pose_data.get("torso_flexion_deg"),
         ),
     }
 
 
-
 def _analyze_faces(image_bgr: np.ndarray) -> List[dict]:
-    work = image_bgr
-    if ENHANCE_ENABLED:
-        from .enhance import enhance_frame
-        work = enhance_frame(image_bgr, ENHANCE_TARGET_BRIGHTNESS)
-    boxes = _get_detector().detect(work)
+    """Detect and classify padded crops from the original, unenhanced frame."""
+    boxes = _get_detector().detect(image_bgr)
     entries, to_classify = [], []
-    for b in boxes:
-        crop = crop_face_padded(image_bgr, b)
-        q = assess_crop_quality(crop) if crop is not None else None
-        e = {"box": b, "crop": crop, "quality": q, "emotion_raw": None}
-        if crop is not None and q.is_acceptable:
-            to_classify.append(e)
-        entries.append(e)
+    for box in boxes:
+        crop = crop_face_padded(image_bgr, box)
+        quality = assess_crop_quality(crop) if crop is not None else None
+        entry = {"box": box, "crop": crop, "quality": quality, "emotion_raw": None}
+        if crop is not None and quality is not None and quality.is_acceptable:
+            to_classify.append(entry)
+        entries.append(entry)
     if to_classify:
         from .model import classify_faces_batch
-        for e, r in zip(to_classify, classify_faces_batch([x["crop"] for x in to_classify])):
-            e["emotion_raw"] = r
+        results = classify_faces_batch([entry["crop"] for entry in to_classify])
+        for entry, result in zip(to_classify, results):
+            entry["emotion_raw"] = _calibrated_emotion_result(result)
     return entries
 
 
 def _predict_from_bgr(image_bgr: np.ndarray, debug: bool = False) -> Dict:
     entries = _analyze_faces(image_bgr)
     if not entries:
-        return _empty_result("No face detected in the provided image.")
+        reason = _get_detector().unavailable_reason
+        return _empty_result(reason or "No face detected in the provided image.")
 
     classified = [e for e in entries if e["emotion_raw"]]
     if not classified:
@@ -350,11 +709,6 @@ def _predict_from_bgr(image_bgr: np.ndarray, debug: bool = False) -> Dict:
 
     prim = max(classified, key=lambda e: e["box"].confidence * e["box"].w * e["box"].h)
     raw = prim["emotion_raw"]
-    faces_pub = [
-        _public_face(e, low_conf_floor=MIN_PREDICTION_CONFIDENCE)
-        for e in entries
-    ]
-
     below_floor = raw["confidence"] < MIN_PREDICTION_CONFIDENCE
     probs = (
         {k: 1.0 / len(EMOTION_LABELS) for k in EMOTION_LABELS}
@@ -363,15 +717,38 @@ def _predict_from_bgr(image_bgr: np.ndarray, debug: bool = False) -> Dict:
     )
 
     pose_data = _pose_for(image_bgr, prim["box"])
-    au_data = _au_for(image_bgr, prim["box"])
+    au_data = _apply_au_reliability(
+        _au_for(image_bgr, prim["box"]), prim["box"], pose_data
+    )
+    pose_data.pop("_lower_face_hand_occlusion", None)
+
+    pre_guard_probs = dict(probs)                       # temperature-calibrated, BEFORE the stern-vs-anger guard
+    stern_info = {"applied": False, "anger_support": None, "moved": 0.0}
+    if not below_floor:
+        probs, stern_info = _apply_visual_stern_guard(probs, au_data)
+        probs = _refine_surprise_vs_sad(probs, au_data)
+        probs = _resolve_au_ambiguity(probs, au_data)
+        ranked = sorted(probs.items(), key=lambda item: item[1], reverse=True)
+        raw.update({
+            "emotion": ranked[0][0],
+            "confidence": round(float(ranked[0][1]), 4),
+            "probabilities": probs,
+            "top3": [[label, round(value, 4)] for label, value in ranked[:3]],
+        })
+
+    faces_pub = [
+        _public_face(e, low_conf_floor=MIN_PREDICTION_CONFIDENCE)
+        for e in entries
+    ]
 
     clinical = compute_visual_clinical_indicators(probs, au_data, pose_data)
-
     out = {
         "face_detected": True,
         "num_faces": len(entries),
         "faces": faces_pub,
         "attention_regions": raw.get("attention_regions"),
+        "model_agreement": raw.get("model_agreement"),
+        "ensemble_models": raw.get("ensemble_models"),
         "probabilities": probs,
         "emotion_distribution": probs,
         "dominant_emotion": None if below_floor else raw["emotion"],
@@ -412,10 +789,25 @@ def _predict_from_bgr(image_bgr: np.ndarray, debug: bool = False) -> Dict:
         out.get("confidence", 0.0),
         clinical,
     )
+    out["explanation"] = _explain_prediction(
+        emotion=out.get("emotion") or raw["emotion"],
+        probs=out["probabilities"],
+        au_data=out["au"],
+        attn_regions=out.get("attention_regions"),
+    )
+    out["ambiguous"] = out["explanation"]["ambiguous"]
+    out["visual_reliability"] = compute_visual_reliability(out)
+    # Report that the stern guard ALREADY ran here, so video aggregation does not apply it a second time (it would compound).
+    out["stern_guard"] = stern_info
+    out["probabilities_pre_guard"] = pre_guard_probs
 
     if debug:
         from .model import debug_classify
-        out["debug"] = debug_classify(prim["crop"], verbose=False)
+        debug_data = debug_classify(prim["crop"], verbose=False)
+        debug_data["explanation"] = out["explanation"]
+        debug_data["observation_report"] = out["observation_report"]
+        debug_data["ambiguous"] = out["ambiguous"]
+        out["debug"] = debug_data
 
     return out
 
@@ -438,6 +830,234 @@ def predict_bytes(raw_bytes: bytes, debug: bool = False) -> Dict:
         )
     except ImageValidationError as exc:
         return _empty_result(str(exc))
+
+
+def predict_image_emotion(image_bgr: np.ndarray, debug: bool = False) -> Dict:
+    """Predict visual emotion directly from an OpenCV BGR frame."""
+    if (
+        not isinstance(image_bgr, np.ndarray)
+        or image_bgr.ndim != 3
+        or image_bgr.shape[2] != 3
+        or image_bgr.size == 0
+        or image_bgr.dtype != np.uint8
+    ):
+        raise ImageValidationError("Expected a non-empty three-channel uint8 BGR image.")
+    try:
+        return _predict_from_bgr(image_bgr, debug=debug)
+    except (ImportError, OSError, cv2.error) as exc:
+        logger.warning("Visual emotion prediction unavailable: %s", exc)
+        return _empty_result(f"Visual emotion prediction unavailable: {exc}")
+
+
+def _au_strength(au_data: dict, name: str) -> Optional[float]:
+    if name in set((au_data or {}).get("low_confidence_aus") or []):
+        return None
+    values = (au_data or {}).get("aus") or {}
+    if values.get(name) is None:
+        values = (au_data or {}).get("geometric_proxies") or {}
+    try:
+        value = float(values.get(name))
+    except (TypeError, ValueError):
+        return None
+    return min(1.0, max(0.0, value)) if np.isfinite(value) else None
+
+
+def _apply_visual_stern_guard(
+    probabilities: dict,
+    au_data: Optional[dict],
+    enabled: bool = _VISUAL_STERN_GUARD,
+    max_shift: float = _VISUAL_STERN_MAX_SHIFT,
+    no_au_shift: float = _VISUAL_STERN_NO_AU_SHIFT,
+    min_anger: float = _VISUAL_STERN_MIN_ANGER,
+    support_full: float = _VISUAL_ANGER_SUPPORT_FULL,
+) -> tuple[dict, dict]:
+    """Move unsupported anger probability to neutral; ignore uncalibrated AU proxies."""
+    info = {"applied": False, "anger_support": None, "moved": 0.0}
+    normalized = _normalize_probabilities(probabilities) if isinstance(probabilities, dict) else {}
+    if not normalized:
+        return probabilities, info
+    anger_label = "angry" if "angry" in normalized else "anger"
+    if (
+        not enabled
+        or anger_label not in normalized
+        or not np.isfinite(normalized[anger_label])
+        or normalized[anger_label] < min_anger
+        or "neutral" not in normalized
+    ):
+        return normalized, info
+
+    support = None
+    if isinstance(au_data, dict) and au_data.get("available") and au_data.get("calibrated") is not False:
+        values = [_au_strength(au_data, name) for name in ("AU04", "AU05", "AU07", "AU23")]
+        known = [value for value in values if value is not None]
+        support = max(known) if known else None
+    info["anger_support"] = None if support is None else round(support, 3)
+    if support is None:
+        shift_fraction = no_au_shift
+    else:
+        shift_fraction = max_shift * float(np.clip((support_full - support) / support_full, 0.0, 1.0))
+    moved = normalized[anger_label] * float(np.clip(shift_fraction, 0.0, 1.0))
+    if moved <= 1e-6:
+        return normalized, info
+    adjusted = dict(normalized)
+    adjusted[anger_label] -= moved
+    adjusted["neutral"] += moved
+    info.update({"applied": True, "moved": round(moved, 4)})
+    return adjusted, info
+
+
+def _normalize_probabilities(probs: dict) -> dict:
+    values = {}
+    for label, value in probs.items():
+        try:
+            numeric = float(value)
+        except (TypeError, ValueError):
+            continue
+        if np.isfinite(numeric):
+            values[label] = max(0.0, numeric)
+    total = sum(values.values())
+    return {label: value / total for label, value in values.items()} if total > 0 else {}
+
+
+def calibrate_probabilities(probs: Optional[dict], temperature: Optional[float] = None) -> Optional[dict]:
+    """Normalize then soften a face distribution with a bounded post-hoc temperature."""
+    if not isinstance(probs, dict) or not probs:
+        return probs
+    if temperature is None:
+        temperature = os.environ.get("MINDCARE_FACE_TEMPERATURE", "1.8")
+    bounded = bounded_temperature(temperature, default=1.8, minimum=1.0)
+    return temperature_scale_probabilities(
+        probs, bounded, default=1.8, minimum=1.0
+    )
+
+
+def _calibrated_emotion_result(result: dict) -> dict:
+    if not isinstance(result, dict):
+        return result
+    probabilities = calibrate_probabilities(result.get("probabilities"))
+    if not probabilities:
+        return result
+    ranked = sorted(probabilities.items(), key=lambda item: item[1], reverse=True)
+    return {
+        **result,
+        "emotion": ranked[0][0],
+        "confidence": round(float(ranked[0][1]), 4),
+        "probabilities": probabilities,
+        "top3": [[label, round(float(value), 4)] for label, value in ranked[:3]],
+    }
+
+
+def compute_visual_reliability(prediction: Optional[dict]) -> float:
+    """0..1 trust in the visual INPUT of a prediction (not in its emotion label); 0 when there is no usable face.
+
+    best verified detector confidence (face accepted by the quality gate)
+      x crop-quality factor      (-10 % per soft quality warning, floor 0.6)
+      x AU landmark reliability  (0.7 + 0.3 * reliability; 0.85 when AU evidence is unavailable)
+      x 0.75 if the lower face is occluded   x 0.70 if the face is below the minimum resolution"""
+    if not isinstance(prediction, dict) or not prediction.get("face_detected"):
+        return 0.0
+    best = 0.0
+    for face in prediction.get("faces") or []:
+        if not isinstance(face, dict):
+            continue
+        quality = face.get("quality") if isinstance(face.get("quality"), dict) else {}
+        if quality.get("is_acceptable") is not True:
+            continue
+        try:
+            confidence = float(face.get("detector_confidence"))
+        except (TypeError, ValueError):
+            continue
+        if not np.isfinite(confidence) or confidence <= 0.0:
+            continue
+        quality_factor = max(0.6, 1.0 - 0.1 * len(quality.get("reasons") or []))
+        best = max(best, float(np.clip(confidence, 0.0, 1.0)) * quality_factor)
+    if best <= 0.0:
+        return 0.0
+    au = prediction.get("au") if isinstance(prediction.get("au"), dict) else {}
+    try:
+        landmark = float(au.get("landmark_reliability"))
+        landmark_factor = 0.7 + 0.3 * float(np.clip(landmark, 0.0, 1.0)) if np.isfinite(landmark) else 0.85
+    except (TypeError, ValueError):
+        landmark_factor = 0.85
+    if not au.get("available"):
+        landmark_factor = 0.85
+    reliability = best * landmark_factor
+    if "lower_face" in (au.get("occluded_regions") or []):
+        reliability *= 0.75
+    if au.get("low_resolution"):
+        reliability *= 0.70
+    return round(float(np.clip(reliability, 0.0, 1.0)), 4)
+
+
+def _refine_surprise_vs_sad(probs: dict, au_data: dict) -> dict:
+    """Gently move unsupported surprise probability toward sad or neutral."""
+    if not isinstance(probs, dict) or not au_data or not au_data.get("available"):
+        return probs
+    available_values = [
+        _au_strength(au_data, name)
+        for name in set((au_data.get("aus") or {})) | set((au_data.get("geometric_proxies") or {}))
+    ]
+    if not any(value is not None for value in available_values):
+        return probs
+
+    p_surprise = float(probs.get("surprise", 0.0))
+    if p_surprise <= 0.20:
+        return probs
+
+    surprise_support = max(
+        _au_strength(au_data, "AU05") or 0.0,
+        _au_strength(au_data, "AU26") or 0.0,
+    )
+    sad_support = max(
+        _au_strength(au_data, name) or 0.0
+        for name in ("AU43", "AU04", "AU15", "AU17")
+    )
+    if surprise_support >= 0.35 and surprise_support >= sad_support:
+        return probs
+
+    target = "sad" if sad_support >= AU_ACTIVE_MIN_INTENSITY else "neutral"
+    evidence = max(sad_support, 0.0)
+    shift_fraction = min(
+        0.40,
+        0.12 + 0.35 * evidence + 0.18 * (1.0 - surprise_support),
+    )
+    shift = p_surprise * shift_fraction
+    updated = dict(probs)
+    updated["surprise"] = max(0.0, p_surprise - shift)
+    updated[target] = float(updated.get(target, 0.0)) + shift
+    return _normalize_probabilities(updated)
+
+
+def _resolve_au_ambiguity(probs: dict, au_data: dict) -> dict:
+    """Apply a small AU-consistency transfer only for closely ranked classes."""
+    normalized = _normalize_probabilities(probs)
+    ranked = sorted(normalized.items(), key=lambda item: item[1], reverse=True)
+    if (
+        len(ranked) < 2
+        or ranked[0][1] - ranked[1][1] >= AMBIGUITY_MARGIN_THRESHOLD
+        or not au_data
+        or not au_data.get("available")
+    ):
+        return normalized
+
+    first, second = ranked[0][0], ranked[1][0]
+    first_expected = EXPECTED_AUS_BY_EMOTION.get(first, set())
+    second_expected = EXPECTED_AUS_BY_EMOTION.get(second, set())
+    first_exclusive = first_expected - second_expected
+    second_exclusive = second_expected - first_expected
+    first_cue = max((_au_strength(au_data, au) or 0.0 for au in first_exclusive), default=0.0)
+    second_cue = max((_au_strength(au_data, au) or 0.0 for au in second_exclusive), default=0.0)
+    winner, loser = (first, second) if first_cue >= second_cue else (second, first)
+    cue_gap = abs(first_cue - second_cue)
+    if max(first_cue, second_cue) < 0.25 or cue_gap < 0.15:
+        return normalized
+
+    shift = min(0.03, 0.04 * cue_gap)
+    updated = dict(normalized)
+    shift = min(shift, updated.get(loser, 0.0))
+    updated[winner] = updated.get(winner, 0.0) + shift
+    updated[loser] = updated.get(loser, 0.0) - shift
+    return _normalize_probabilities(updated)
 
 
 def predict_frame(
@@ -492,7 +1112,7 @@ def predict_frame(
 
             results = classify_faces_batch([e["crop"] for e in to_classify])
             for entry, result in zip(to_classify, results):
-                entry["emotion_raw"] = result
+                entry["emotion_raw"] = _calibrated_emotion_result(result)
 
         classified = [e for e in entries if e["emotion_raw"]]
         if not classified:
@@ -503,11 +1123,6 @@ def predict_frame(
             key=lambda e: e["box"].confidence * e["box"].w * e["box"].h,
         )
         raw = prim["emotion_raw"]
-        faces_pub = [
-            _public_face(e, low_conf_floor=MIN_PREDICTION_CONFIDENCE)
-            for e in entries
-        ]
-
         below_floor = raw["confidence"] < MIN_PREDICTION_CONFIDENCE
         probs = (
             {k: 1.0 / len(EMOTION_LABELS) for k in EMOTION_LABELS}
@@ -542,20 +1157,44 @@ def predict_frame(
 
             prob_history = tr_obj._prob_history
 
-        output_emotion = raw["emotion"]
-        output_confidence = raw["confidence"]
-        output_top3 = raw["top3"]
         if not below_floor and prob_history and len(prob_history) > 1:
+            from .config import EMOTION_EMA_ALPHA
             from .model import smooth_emotion_sequence
 
-            probs = smooth_emotion_sequence(prob_history)
+            probs = smooth_emotion_sequence(prob_history, alpha=EMOTION_EMA_ALPHA)
             ranked = sorted(probs.items(), key=lambda item: item[1], reverse=True)
             output_emotion = ranked[0][0]
             output_confidence = probs[output_emotion]
             output_top3 = [[label, round(value, 4)] for label, value in ranked[:3]]
 
         pose_data = _pose_for(frame_bgr, prim["box"])
-        au_data = _au_for(frame_bgr, prim["box"])
+        au_data = _apply_au_reliability(
+            _au_for(frame_bgr, prim["box"]), prim["box"], pose_data
+        )
+        pose_data.pop("_lower_face_hand_occlusion", None)
+        if not below_floor:
+            probs, _ = _apply_visual_stern_guard(probs, au_data)
+            probs = _refine_surprise_vs_sad(probs, au_data)
+            probs = _resolve_au_ambiguity(probs, au_data)
+            ranked = sorted(probs.items(), key=lambda item: item[1], reverse=True)
+            output_emotion = ranked[0][0]
+            output_confidence = ranked[0][1]
+            output_top3 = [[label, round(value, 4)] for label, value in ranked[:3]]
+            raw.update({
+                "emotion": output_emotion,
+                "confidence": output_confidence,
+                "probabilities": probs,
+                "top3": output_top3,
+            })
+        else:
+            output_emotion = raw["emotion"]
+            output_confidence = raw["confidence"]
+            output_top3 = raw["top3"]
+
+        faces_pub = [
+            _public_face(e, low_conf_floor=MIN_PREDICTION_CONFIDENCE)
+            for e in entries
+        ]
 
         clinical = compute_visual_clinical_indicators(
             probs,
@@ -564,6 +1203,12 @@ def predict_frame(
             temporal_features=temporal_data,
             emotion_history=prob_history,
         )
+        explanation = _explain_prediction(
+            output_emotion,
+            probs,
+            au_data,
+            raw.get("attention_regions"),
+        )
 
         out = {
             "face_detected": True,
@@ -571,6 +1216,8 @@ def predict_frame(
             "track_id": prim.get("track_id"),
             "faces": faces_pub,
             "attention_regions": raw.get("attention_regions"),
+            "explanation": explanation,
+            "ambiguous": explanation["ambiguous"],
             "probabilities": probs,
             "emotion_distribution": probs,
             "dominant_emotion": None if below_floor else output_emotion,
@@ -639,10 +1286,21 @@ def debug_predict(image_path: str) -> Dict:
         )
 
     if not boxes:
-        return {"face_detected": False}
+        return {"face_detected": False, "explanation": None}
 
     crop = crop_face_padded(image, boxes[0])
-    return debug_classify(crop, verbose=True)
+    prediction = _predict_from_bgr(image)
+    explanation = prediction.get("explanation")
+    if explanation:
+        print(f"[debug] explanation: {explanation['summary']}")
+        print(f"[debug] primary_regions: {explanation['primary_regions']}")
+        for note in explanation.get("reliability_notes", []):
+            print(f"[debug] reliability: {note}")
+    debug_data = debug_classify(crop, verbose=True)
+    debug_data["explanation"] = explanation
+    debug_data["observation_report"] = prediction.get("observation_report")
+    debug_data["ambiguous"] = prediction.get("ambiguous", False)
+    return debug_data
 
 
 def process_video(
@@ -826,6 +1484,7 @@ def process_video(
 __all__ = [
     "predict",
     "predict_bytes",
+    "predict_image_emotion",
     "predict_frame",
     "process_video",
     "debug_predict",

@@ -1,0 +1,106 @@
+﻿{
+    "project":  "MindCare Multimodal Triage",
+    "is_diagnosis":  false,
+    "disclaimer":  "Non-diagnostic descriptive proxy indicators for counsellor triage only; never a clinical diagnosis.",
+    "generated_at":  "2026-12-04 00:42:47",
+    "artifacts":  [
+                      {
+                          "module":  "vision",
+                          "file":  "vision/convnext_tiny_finetuned_opset17.onnx",
+                          "size_mb":  106.23,
+                          "last_updated":  "2026-12-03 04:28:15",
+                          "needs_git_lfs":  true
+                      },
+                      {
+                          "module":  "vision",
+                          "file":  "vision/vit_full_finetuned_opset17.onnx",
+                          "size_mb":  327.46,
+                          "last_updated":  "2026-12-03 04:28:10",
+                          "needs_git_lfs":  true
+                      },
+                      {
+                          "module":  "audio",
+                          "file":  "audio/audio_multimodal_fusion_opset17.onnx",
+                          "size_mb":  0.37,
+                          "last_updated":  "2026-12-03 08:30:07",
+                          "needs_git_lfs":  false
+                      },
+                      {
+                          "module":  "audio",
+                          "file":  "audio/audio_report.json",
+                          "size_mb":  0.04,
+                          "last_updated":  "2026-12-03 08:30:08",
+                          "needs_git_lfs":  false
+                      },
+                      {
+                          "module":  "audio",
+                          "file":  "audio/urdu_ser_mindcare_opset17.onnx",
+                          "size_mb":  1204.6,
+                          "last_updated":  "2026-12-02 06:28:30",
+                          "needs_git_lfs":  true
+                      },
+                      {
+                          "module":  "audio",
+                          "file":  "audio/urdu_ser_probe.joblib",
+                          "size_mb":  0.12,
+                          "last_updated":  "2026-11-22 04:55:42",
+                          "needs_git_lfs":  false
+                      },
+                      {
+                          "module":  "text",
+                          "file":  "text/text_disorder_bilstm_attention.onnx",
+                          "size_mb":  14.72,
+                          "last_updated":  "2026-12-02 06:28:34",
+                          "needs_git_lfs":  false
+                      },
+                      {
+                          "module":  "text",
+                          "file":  "text/sbert_bilstm_ensemble.onnx",
+                          "size_mb":  20.45,
+                          "last_updated":  "2026-12-02 03:15:51",
+                          "needs_git_lfs":  false
+                      },
+                      {
+                          "module":  "text",
+                          "file":  "text/bilstm_attention.onnx",
+                          "size_mb":  19.44,
+                          "last_updated":  "2026-12-02 03:15:50",
+                          "needs_git_lfs":  false
+                      },
+                      {
+                          "module":  "text",
+                          "file":  "text/text_disorder_bilstm_attention_audited.pt",
+                          "size_mb":  24.47,
+                          "last_updated":  "2026-12-02 06:20:24",
+                          "needs_git_lfs":  false
+                      },
+                      {
+                          "module":  "text",
+                          "file":  "text/text_xlmr_tokenizer.json",
+                          "size_mb":  16.31,
+                          "last_updated":  "2026-11-25 16:29:56",
+                          "needs_git_lfs":  false
+                      },
+                      {
+                          "module":  "text",
+                          "file":  "text/text_xlmr_calibration.json",
+                          "size_mb":  0,
+                          "last_updated":  "2026-11-25 16:29:56",
+                          "needs_git_lfs":  false
+                      },
+                      {
+                          "module":  "text",
+                          "file":  "text/expanded_tokenizer.pkl",
+                          "size_mb":  0.25,
+                          "last_updated":  "2026-12-02 04:28:36",
+                          "needs_git_lfs":  false
+                      },
+                      {
+                          "module":  "fusion",
+                          "file":  "fusion/multimodal_fusion_gate.onnx",
+                          "size_mb":  0.01,
+                          "last_updated":  "2026-12-02 06:28:35",
+                          "needs_git_lfs":  false
+                      }
+                  ]
+}
