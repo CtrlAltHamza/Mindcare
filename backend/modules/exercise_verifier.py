@@ -1,18 +1,37 @@
 """This helper checks camera frames for simple guided movement exercises.
 It reports visible movement cues so the app can give the person plain feedback.
 """
+import logging
+import os
+
 import cv2
 import numpy as np
 
-_FACE_CASCADE = cv2.CascadeClassifier(
-    cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
-)
-_EYE_CASCADE = cv2.CascadeClassifier(
-    cv2.data.haarcascades + "haarcascade_eye.xml"
-)
-_SMILE_CASCADE = cv2.CascadeClassifier(
-    cv2.data.haarcascades + "haarcascade_smile.xml"
-)
+logger = logging.getLogger("mindcare.exercise_verifier")
+
+
+def _load_cascade(filename: str):
+    cascade_factory = getattr(cv2, "CascadeClassifier", None)
+    cascade_dir = getattr(getattr(cv2, "data", None), "haarcascades", None)
+    if not callable(cascade_factory) or not cascade_dir:
+        logger.warning("Skipping Haar cascade %s: CascadeClassifier or cascade data is unavailable.", filename)
+        return None
+
+    cv2_error = getattr(cv2, "error", RuntimeError)
+    try:
+        cascade = cascade_factory(os.path.join(cascade_dir, filename))
+        if cascade.empty():
+            logger.warning("Skipping Haar cascade %s: classifier could not be loaded.", filename)
+            return None
+        return cascade
+    except (AttributeError, OSError, cv2_error) as exc:
+        logger.warning("Skipping Haar cascade %s: %s", filename, exc)
+        return None
+
+
+_FACE_CASCADE = _load_cascade("haarcascade_frontalface_default.xml")
+_EYE_CASCADE = _load_cascade("haarcascade_eye.xml")
+_SMILE_CASCADE = _load_cascade("haarcascade_smile.xml")
 
 _PREV_GRAY = None
 
@@ -34,6 +53,15 @@ def verify_exercise_frame(image_bytes: bytes, exercise: str = "drop_shoulders") 
             "exercise": raw_slug,
             "progress_score": 0.0,
             "instruction": "Could not read camera frame — check your webcam connection.",
+            "metrics": {},
+        }
+    if _FACE_CASCADE is None:
+        return {
+            "verified": False,
+            "person_present": False,
+            "exercise": raw_slug,
+            "progress_score": 0.0,
+            "instruction": "Camera movement could not be checked because face detection is unavailable.",
             "metrics": {},
         }
 
@@ -74,7 +102,11 @@ def verify_exercise_frame(image_bytes: bytes, exercise: str = "drop_shoulders") 
         face_cx = (fx + 0.5 * fw) / float(w)
         offset_ratio = abs(face_cx - 0.5)
         roi_upper = gray_eq[fy : fy + int(0.55 * fh), fx : fx + fw]
-        eyes = _EYE_CASCADE.detectMultiScale(roi_upper, scaleFactor=1.1, minNeighbors=3)
+        eyes = (
+            _EYE_CASCADE.detectMultiScale(roi_upper, scaleFactor=1.1, minNeighbors=3)
+            if _EYE_CASCADE is not None
+            else ()
+        )
 
         # If head is turned sideways (>14% off-center) or fewer than 2 frontal eyes are visible
         verified = offset_ratio >= 0.14 or len(eyes) < 2
@@ -111,7 +143,11 @@ def verify_exercise_frame(image_bytes: bytes, exercise: str = "drop_shoulders") 
     # 2. Neck Side Stretch -> measure eye-line roll angle inside the detected face box
     if ex == "neck_tilt":
         roi_upper = gray_eq[fy : fy + int(0.55 * fh), fx : fx + fw]
-        eyes = _EYE_CASCADE.detectMultiScale(roi_upper, scaleFactor=1.08, minNeighbors=3)
+        eyes = (
+            _EYE_CASCADE.detectMultiScale(roi_upper, scaleFactor=1.08, minNeighbors=3)
+            if _EYE_CASCADE is not None
+            else ()
+        )
         roll_deg = 0.0
         if len(eyes) >= 2:
             eyes_sorted = sorted(eyes, key=lambda e: e[0])
@@ -153,7 +189,11 @@ def verify_exercise_frame(image_bytes: bytes, exercise: str = "drop_shoulders") 
         _PREV_GRAY = small
 
         roi_lower = gray_eq[fy + int(0.55 * fh) : fy + fh, fx : fx + fw]
-        mouths = _SMILE_CASCADE.detectMultiScale(roi_lower, scaleFactor=1.15, minNeighbors=6)
+        mouths = (
+            _SMILE_CASCADE.detectMultiScale(roi_lower, scaleFactor=1.15, minNeighbors=6)
+            if _SMILE_CASCADE is not None
+            else ()
+        )
         mouth_cue = 0.75 if len(mouths) > 0 else 0.0
 
         breath_score = max(motion_score, mouth_cue)

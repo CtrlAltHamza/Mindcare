@@ -1,0 +1,38 @@
+name: Deploy backend
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "backend/**"
+      - "Dockerfile"
+      - "docker-compose.yml"
+      - "requirements.txt"
+
+jobs:
+  deploy:
+    runs-on: [self-hosted, windows]
+    steps:
+      - name: Pull latest changes
+        shell: powershell
+        working-directory: "E:\\mindcare"
+        run: git pull origin main
+
+      - name: Rebuild and restart API only
+        shell: powershell
+        working-directory: "E:\\mindcare"
+        run: docker compose up -d --build --no-deps mindcare-api
+
+      - name: Verify API health
+        shell: powershell
+        working-directory: "E:\\mindcare"
+        run: |
+          Start-Sleep -Seconds 15
+          $status = & curl.exe --silent --show-error --output NUL --write-out "%{http_code}" --max-time 10 http://127.0.0.1:7860/api/health
+          if ($LASTEXITCODE -ne 0) {
+            throw "Health check request failed (curl exit code $LASTEXITCODE)."
+          }
+          if ($status -ne "200") {
+            throw "Health check returned HTTP $status; expected 200."
+          }

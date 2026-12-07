@@ -23,9 +23,8 @@ torch>=2.2                   # fusion network + face-emotion ViT + wav2vec2 base
 transformers>=4.40           # ViT face-expression model
 sentence-transformers>=2.7   # multilingual (Urdu-capable) text embeddings; falls back to hashing if absent
 
-# ── Text model (Keras dual-head, must match the version used to train your .h5) ──
-tensorflow>=2.16,<2.20
-keras>=3.0
+# ── Production server ──
+gunicorn>=22.0; sys_platform != "win32"
 
 # ── Optional (only if you use those features) ──
 # google-generativeai        # modules.chat_agent (Gemini companion)

@@ -27,7 +27,7 @@ def test_doctor_reports_levels_and_actionable_fixes():
 def test_demo_check_against_a_live_server():
     import app as A
     from werkzeug.serving import make_server
-    from test_api_v1 import _fake_trace                       # reuse the fake text model
+    from _api_v1_cases import _fake_trace                     # reuse the fake text model
     A.MODEL_ERROR = None
     A.predict_pipeline = lambda t: _fake_trace("happy", 0.9)
     srv = make_server("127.0.0.1", 0, A.app, threaded=True)

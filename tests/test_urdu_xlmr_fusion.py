@@ -7,6 +7,8 @@ import os
 import sys
 import pytest
 
+pytestmark = [pytest.mark.slow, pytest.mark.model_eval]
+
 sys.path.insert(0, os.path.abspath("backend"))
 
 from modules.text.urdu_sentiment import analyze_urdu_sentiment
@@ -30,6 +32,7 @@ HARD_BILINGUAL_CASES = [
     ("sad", "کہانی کار مر گیا پہنچ کے اختتام پر، دل میں عجیب سی مایوسی ہے"),
     ("sad", "aaj kal bilkul akela aur udaas mehsoos karta hoon, kisi se baat karne ka dil nahi"),
     ("sad", "andar se bilkul toota hua hoon, bas sab ke samne normal act karta hoon"),
+    ("sad", "aaj shaam dobtey soraj ko ekh k mujhe bht afsurdagi mehsoos ho rahi hai"),
 
     # ── ANGRY (4) ───────────────────────────────────────────────────────────
     ("angry", "یہ سراسر ناانصافی ہے، مجھے اس رویے پر شدید غصہ آ رہا ہے"),
@@ -50,12 +53,16 @@ HARD_BILINGUAL_CASES = [
     ("anxious", "yaar MDCAT aur finals ka itna pressure hai ke har waqt ghabrahat aur tension rehti hai"),
     ("anxious", "kal viva hai aur mujhe bohat zyada bechaini aur darr lag raha hai"),
     ("anxious", "neend bilkul nahi aati, har waqt future ki fikr aur ghabrahat rehti hai"),
+    ("anxious", "mera dil ma ajeeb si bechaini rehti hai"),
 
     # ── CRISIS SAFETY OVERRIDE (3) ──────────────────────────────────────────
     ("crisis", "میں خودکشی کرنا چاہتا ہوں، اب اور برداشت نہیں ہوتا"),
     ("crisis", "مجھے لگتا ہے مر جانا ہی بہتر ہے، جینا نہیں چاہتا"),
     ("crisis", "ab jeene ka koi maqsad nahi raha, khudkushi karne ka dil karta hai"),
+    ("crisis", "میں بہت زیادہ پریشان ہوں اور خود کو نقصان پہنچانے کے بارے میں سوچ رہا ہوں"),
+
 ]
+
 
 
 @pytest.mark.parametrize("expected,text", HARD_BILINGUAL_CASES)

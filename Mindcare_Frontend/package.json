@@ -10,7 +10,9 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test:routing": "tsx --test tests/routing.test.ts",
+    "test:auth": "node scripts/auth-smoke.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

@@ -123,6 +123,7 @@ export function adaptFlaskAnalyzeResponse(
             confidenceTrace: Array.isArray(explain.confidence_trace) ? explain.confidence_trace : [],
             clinicalIndicators: indAgg,
             crossModalCongruence: cr.cross_modal_congruence ?? null,
+            languageDetected: text.language_name || text.language || 'Not detected',
             rawFlaskResult: r,
         },
         ragRecommendations: Array.isArray(cr.rag_matches) ? cr.rag_matches : [],

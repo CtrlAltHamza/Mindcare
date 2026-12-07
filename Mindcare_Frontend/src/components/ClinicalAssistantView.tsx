@@ -62,10 +62,10 @@ export function ClinicalAssistantView({
           headers,
           body,
         },
-        { fallbackOnNotFound: true }
+        { fallbackOnNetworkError: false }
       );
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Clinical RAG lookup failed');
+      if (!res.ok) throw new Error(data.error || data.answer || 'Clinical RAG lookup failed');
 
       setTurns((prev) => [
         {

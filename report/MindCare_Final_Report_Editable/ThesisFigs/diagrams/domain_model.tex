@@ -1,0 +1,35 @@
+% Conceptual Domain Model (tikz, sized to \textwidth)
+\begin{figure}[htbp]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  ent/.style={rectangle, draw=teal!70, fill=teal!6, inner sep=5pt, text width=3.2cm, align=left, font=\scriptsize\sffamily},
+  rel/.style={font=\tiny\sffamily, text=gray, midway},
+  line/.style={-{Stealth[length=2.5mm]}, thick, teal!50}
+]
+  \node[ent] (student) at (0,0) {\textbf{Student}\\id, name, email, role,\\assignedCounsellorId, numericId};
+  \node[ent] (counsellor) at (7,0) {\textbf{Counsellor}\\id, name, email, staffId,\\specialization};
+  \node[ent] (admin) at (14,0) {\textbf{Admin}\\id, name, email};
+  \node[ent] (screening) at (0,-4.2) {\textbf{Screening}\\id, patientId, reportId,\\modalities[], riskLevel,\\fusedDistribution, reportJson,\\createdAt};
+  \node[ent] (report) at (7,-4.2) {\textbf{ClinicalReport}\\reportId, studentId, riskLevel,\\steppedCareTier, summaryText,\\correlates[]};
+  \node[ent] (alert) at (14,-4.2) {\textbf{CrisisAlert}\\id, patientId, counsellorId,\\screeningId, triggerChannel,\\matchedMarkers[], status};
+  \node[ent] (appointment) at (0,-8.4) {\textbf{Appointment}\\id, patientId, counsellorId,\\slot, status, notes};
+  \node[ent] (intervention) at (7,-8.4) {\textbf{Intervention}\\id, patientId, title,\\milestone[], status};
+  \node[ent] (assessment) at (14,-8.4) {\textbf{Assessment}\\id, patientId, type,\\responses[], severityBand};
+
+  \draw[line] (student) -- (screening) node[rel, left] {1--* has};
+  \draw[line] (counsellor) -- (student) node[rel, above] {1--* assigns};
+  \draw[line] (screening) -- (report) node[rel, above] {1--1 generates};
+  \draw[line] (student) -- (alert) node[rel, above, pos=0.25] {1--* raises};
+  \draw[line] (screening) -- (alert) node[rel, below, pos=0.75] {1--* references};
+  \draw[line] (counsellor) -- (appointment) node[rel, left, pos=0.25] {1--* manages};
+  \draw[line] (student) -- (appointment) node[rel, left, pos=0.75] {1--* books};
+  \draw[line] (counsellor) -- (intervention) node[rel, right, pos=0.25] {1--* assigns};
+  \draw[line] (student) -- (intervention) node[rel, above, pos=0.75] {1--* receives};
+  \draw[line] (student) -- (assessment) node[rel, right, pos=0.75] {1--* completes};
+
+  \node[font=\tiny\sffamily, text=gray] at (7,-10.6) {Conceptual domain model (entities and key relationships).};
+\end{tikzpicture}}
+\caption{Conceptual domain model.}
+\label{fig:domain}
+\end{figure}

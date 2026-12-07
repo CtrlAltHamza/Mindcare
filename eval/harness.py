@@ -64,7 +64,11 @@ def evaluate(rows: List[Dict[str, str]], pcols: List[str], labels: List[str], ta
     cm_all = M.confusion_matrix(y_true, y_pred, labels)                       # abstain lands in the extra column
     res: Dict = {"n": n, "answered": na, "coverage": round(na / n, 4) if n else 0.0,
                  "macro_f1_strict": round(M.macro_f1_from_cm(cm_all, labels), 4),
-                 "accuracy_strict": round(M.accuracy(y_true, y_pred), 4)}
+                 "accuracy_strict": round(M.accuracy(y_true, y_pred), 4),
+                 "per_class_strict": M.per_class(cm_all, labels),
+                 "class_support": {label: int(cm_all[i].sum()) for i, label in enumerate(labels)},
+                 "confusion_matrix_strict": cm_all.tolist(),
+                 "confusion_labels_strict": list(labels) + [M.ABSTAIN]}
     if na:
         yt_a, yp_a = [y_true[i] for i in answered], [y_pred[i] for i in answered]
         cm = M.confusion_matrix(yt_a, yp_a, labels)
@@ -112,6 +116,15 @@ def save_result(module: str, level: str, name: str, result: Dict, meta: Dict) ->
 
 # ── adapters: call the real backend modules over a manifest ─────────────────────
 def _adapter_vision(row: Dict[str, str], labels: List[str]) -> Dict:
+    if row.get("input_is_face_crop", "").strip().lower() in {"1", "true", "yes"}:
+        import cv2
+        from modules.image_emotion.model import classify_faces_batch
+
+        image = cv2.imread(row["input"], cv2.IMREAD_COLOR)
+        if image is None:
+            raise ValueError(f"Could not decode aligned face crop: {row['input']}")
+        result = classify_faces_batch([image])[0]
+        return {"pred": result["emotion"], "probs": result["probabilities"]}
     from modules.image_emotion.predictor import predict
     r = predict(row["input"])
     return {"pred": r.get("emotion") or "", "probs": r.get("probabilities", {})}

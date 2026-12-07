@@ -81,10 +81,13 @@ export interface FACSProxy {
 
 export interface AudioProsodyMetrics {
   rmsEnergy: number;
+  rms_energy?: number;
   durationSec: number;
   pitchSemitoneDelta: number;
+  pitch_semitone_delta?: number;
   speechRateWpm: number;
   pauseRatio: number;
+  pause_ratio?: number;
   jitterPct: number;
   transcript: string | null;
 }
@@ -145,6 +148,7 @@ export interface XAIPayload {
     probs: Record<string, number>;
   }[];
   ragSources: RAGSource[];
+  rawFlaskResult?: Record<string, unknown>;
 }
 
 export type StressorTag =

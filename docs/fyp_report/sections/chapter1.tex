@@ -1,0 +1,35 @@
+\section{Background and Motivation}
+
+University students experience elevated academic, social, and transitional stress during enrolment. Counselling centres often operate with limited staff relative to student enrolment, which means triage prioritisation and longitudinal behavioural monitoring are essential for timely, appropriate support. Existing digital mental-health tools are frequently single-modality (text questionnaires only) or rely on cloud-based proprietary APIs that raise data-residency and cost concerns for institutions.
+
+MindCare addresses these gaps as a multimodal, offline-first platform that aggregates behavioural, vocal, facial, and physiological proxy indicators to support university counselling triage. It captures five input channels during a structured check-in---student journal text, voice audio, webcam video, passive typing/keystroke cadence, and a 10-second camera-based remote photoplethysmography (rPPG) pulse-and-HRV estimate---and fuses them into a printable Clinical Observation Report with a stepped-care triage tier (LOW\_ROUTINE, MODERATE\_MONITOR, HIGH\_CLINICAL\_REFERRAL, CRISIS\_IMMEDIATE).
+
+\section{Problem Statement}
+
+Student counselling services face three recurring operational difficulties:
+
+\begin{enumerate}
+    \item \textbf{Fragmented intake.} Counsellors typically receive a single self-report scale or free-text note per student, lacking cross-modal corroboration between what a student writes, says, and exhibits behaviourally.
+    \item \textbf{Triage prioritisation.} With high caseloads, counsellors need an objective, severity-sorted student queue with early-warning flags for sessions showing deteriorating behavioural-indicator trends.
+    \item \textbf{Data residency and cost.} Many AI-assisted mental-health tools depend on paid cloud large-language-model APIs; an offline-first, locally executable alternative reduces recurring cost and keeps sensitive student telemetry on institutional infrastructure.
+\end{enumerate}
+
+\section{Aims and Objectives}
+
+The project aims to design, implement, and evaluate a multimodal behavioural-analysis platform for student mental-health triage. Specific objectives:
+
+\begin{enumerate}
+    \item Build an offline-first multimodal inference pipeline covering text emotion and risk, Urdu/English speech prosody, facial expression and FACS action units, pose geometry, typing cadence, and camera-based rPPG physiological proxies.
+    \item Fuse the five input channels into a non-diagnostic Clinical Observation Report with a stepped-care tier and cross-modal congruence measure.
+    \item Implement role-based student/counsellor/admin portals with a severity-sorted triage queue, 7-day behavioural-indicator trajectory forecast, appointment booking, and crisis-screened peer support.
+    \item Integrate an offline clinical RAG companion chat grounded in PHQ-9, GAD-7, DSM-5, and WHO mhGAP literature, with citation-grounded responses.
+    \item Evaluate each modality and the fused pipeline on held-out benchmarks against defined SRS targets (accuracy, precision, recall, F1, Kappa).
+\end{enumerate}
+
+\section{Scope and Limitations}
+
+MindCare is a decision-support and triage tool for university counselling. It produces \emph{descriptive behavioural, vocal, facial, and physiological proxy indicators} only. It does not issue medical or psychiatric diagnoses, does not replace clinical assessment by a qualified professional, and its camera-based rPPG and HRV estimates are not medical-grade ECG or clinical HRV measurements. The Urdu/English speech-emotion recognition probe is speaker-disjoint validated on a limited UrduSER subset, and facial-expression coverage is abstention-tuned, meaning low-confidence inputs are deliberately withheld rather than forced into a class.
+
+\section{Report Organisation}
+
+Chapter 2 reviews related work in multimodal affective computing and digital mental-health triage. Chapter 3 describes the system architecture, per-module methods, fusion rules, thresholds, and data flows. Chapter 4 presents evaluation benchmarks and results, including pending post-retrain ONNX ensemble metrics. The conclusions and future-work plan appear in the final chapter. Deferred class and sequence diagram specifications are documented separately.

@@ -1,0 +1,200 @@
+\section{Regression Testing Methodology}
+\label{sec:testing-methodology}
+
+Functional correctness, contract compliance, safety overrides, and role-based access boundaries were verified using the repository's \texttt{pytest} suite executed inside the local virtual environment (\texttt{python -m pytest -m "not slow"}). Out of 408 collected tests, 324 fast tests were selected and 84 heavyweight model-inference tests were deselected. All 324 selected fast tests passed with zero failures or errors (11 deprecation warnings; 96.83--117.49\,s runtime depending on suite run), using dynamically generated WAV waveforms, synthetic facial test images, and synthetic MP4 clips where encoders are present. Table~\ref{tab:pytest-modules} details pass counts across all 27 executed test modules.
+
+\begin{longtable}{p{0.74\textwidth}r}
+\caption{Fast \texttt{pytest} regression suite pass counts by test module (324 passed, 84 slow deselected).}\label{tab:pytest-modules}\\
+\toprule
+\textbf{Test Module} & \textbf{Passed} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Test Module (continued)} & \textbf{Passed} \\
+\midrule
+\endhead
+\texttt{tests.test\_api\_auth\_and\_portal} & 58 \\
+\texttt{tests.test\_api\_contracts} & 6 \\
+\texttt{tests.test\_architecture\_services} & 7 \\
+\texttt{tests.test\_audio\_pipeline} & 4 \\
+\texttt{tests.test\_backend\_oop} & 3 \\
+\texttt{tests.test\_emotion\_modules} & 32 \\
+\texttt{tests.test\_fusion\_and\_triage} & 19 \\
+\texttt{tests.test\_governance} & 4 \\
+\texttt{tests.test\_image} & 27 \\
+\texttt{tests.test\_image\_emotion\_model\_normalization} & 1 \\
+\texttt{tests.test\_ml\_core} & 6 \\
+\texttt{tests.test\_model\_paths\_and\_lfs} & 2 \\
+\texttt{tests.test\_mood\_history} & 4 \\
+\texttt{tests.test\_neutral\_baseline} & 6 \\
+\texttt{tests.test\_rag\_fetch} & 9 \\
+\texttt{tests.test\_rag\_retrieval} & 6 \\
+\texttt{tests.test\_safety\_casestudy} & 8 \\
+\texttt{tests.test\_semantic\_video\_tuning} & 72 \\
+\texttt{tests.test\_text\_and\_urdu\_pipeline} & 4 \\
+\texttt{tests.test\_tools} & 5 \\
+\texttt{tests.test\_triage\_agent} & 2 \\
+\texttt{tests.test\_video\_emotion} & 19 \\
+\texttt{tests.test\_vision\_data} & 1 \\
+\texttt{tests.test\_vision\_evaluation} & 2 \\
+\texttt{tests.test\_vision\_pipeline} & 3 \\
+\texttt{tests.test\_web\_patches} & 5 \\
+\texttt{eval.tests.test\_eval} & 9 \\
+\midrule
+\textbf{Total Selected Fast Tests} & \textbf{324} \\
+\bottomrule
+\end{longtable}
+
+\section{Offline Modality Benchmarks and Model Audit}
+\label{sec:offline-eval}
+
+Quantitative evaluation combines three verified evidence sources from the repository: (1) saved prediction runs in \texttt{eval/results/runs.csv} plotted via \texttt{report\_artifacts/generate\_eval\_plots.py}, (2) the audited large-scale text validation in \texttt{evaluation\_plots/model\_quality\_audit.json}, and (3) targeted safety, speaker-disjoint UrduSER, and synthetic rPPG benchmarks documented in the evaluation harness.
+
+Table~\ref{tab:saved-runs} reports the metrics computed directly from the latest saved prediction CSVs across audio, text, and vision. Because these held-out manifest subsets are small ($N=32$ audio, $N=12$ text, $N=37$ vision), they serve strictly as baseline artifacts rather than population-wide performance claims. Notice that on the $N=37$ vision run (\texttt{vit\_v2}), abstention gating yields 29.73\% coverage with 81.82\% accuracy (0.8364 macro-F1) on answered frames, whereas strict overall accuracy across all 37 samples is 24.32\% (0.2619 macro-F1). Reporting both figures avoids masking coverage-accuracy trade-offs.
+
+\begin{table}[htbp]
+\centering
+\caption{Saved-run modality evaluation metrics from \texttt{eval/results/runs.csv} and \texttt{report\_artifacts/plots/metrics.csv}.}
+\label{tab:saved-runs}
+\small
+\begin{tabular}{lrrrrrrrr}
+\toprule
+\textbf{Modality} & \textbf{$N$} & \textbf{Cov.} & \textbf{Acc. (All)} & \textbf{Acc. (Ans.)} & \textbf{Macro-P} & \textbf{Macro-R} & \textbf{Macro-F1} & \textbf{ROC-AUC} \\
+\midrule
+Audio (\texttt{urduser\_v4}) & 32 & 100.0\% & 0.9375 & 0.9375 & 0.9410 & 0.9375 & 0.9374 & 0.9922 \\
+Text (\texttt{text\_v1}) & 12 & 100.0\% & 0.6667 & 0.6667 & 0.8500 & 0.6667 & 0.7200 & 0.8463 \\
+Vision (\texttt{vit\_v2}) & 37 & 29.73\% & 0.2432 & 0.8182 & 0.4048 & 0.2143 & 0.2619 & 0.5107 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Beyond the small saved prediction CSVs, Table~\ref{tab:extended-eval} summarizes the broader verified module evaluations and audit findings recorded in the repository. On the audited 56,638-sample text validation split (\texttt{evaluation\_plots/model\_quality\_audit.json}), upgrading and temperature-calibrating \texttt{text\_disorder\_bilstm\_attention\_audited.pt} ($T = 0.7023$) raised validation accuracy from 75.78\% to 79.66\% and macro-F1 from 0.7330 to 0.7702 while lowering 15-bin Expected Calibration Error (ECE-15) to 0.0202. Figure~\ref{fig:text-convergence} illustrates the recorded training/validation loss and Macro-F1 progression across saved text runs. Meanwhile, the audit explicitly flagged audio six-class validation as blocked (the local Urdu corpus contains 500 samples per folder across seven classes but lacks \texttt{surprise}) and multimodal fusion gains as unverified until paired multimodal corpora are recorded.
+
+\begin{table}[htbp]
+\centering
+\caption{Extended module benchmarks and model-quality audit summary.}
+\label{tab:extended-eval}
+\small
+\begin{tabularx}{\textwidth}{p{0.22\textwidth}p{0.27\textwidth}p{0.24\textwidth}X}
+\toprule
+\textbf{Pipeline / Audit} & \textbf{Dataset / Benchmark} & \textbf{Verified Metric} & \textbf{Notes \& Operational Status} \\
+\midrule
+Text Audited Validation & Held-out split ($n=56,638$) & Acc: 79.66\%, Macro-F1: 0.7702, ECE-15: 0.0202 & \texttt{PASS}; calibrated at $T=0.7023$ (\texttt{model\_quality\_audit.json}). \\
+Urdu Speech SER (Speaker-Disjoint) & UrduSER validation ($n=1,968$) & Acc: 65.32\%, Macro-F1: 0.6566 & \texttt{urdu\_ser\_probe.joblib} (120\,KB); 48.9\,ms median latency, 1.23\,GiB VRAM. \\
+Multilingual Crisis Safety & Bilingual suite ($n=150$: 81 pos, 69 neg) & Acc: 100.0\%, FPR: 0.0\%, Indirect Recall: 7/7 & Covers EN, Urdu script, Roman Urdu ($<15$\,ms). \\
+Physiological rPPG Proxy & Synthetic 72\,BPM reference video & Acc: 99.28\% (71.48 vs 72.0\,BPM) & CPU real-time via 0.75--3.0\,Hz Butterworth bandpass. \\
+Audio 6-Class Audit & Local Urdu corpus (7 folders $\times$ 500) & Status: \texttt{blocked} & Local 4-class manifest cannot validate \texttt{anxious}/\texttt{surprise}. \\
+Multimodal Fusion Audit & Paired multimodal split & Status: \texttt{unverified} & No paired multimodal run yet recorded in repository. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.95\textwidth]{figures/training_convergence_curves.png}
+\caption{Recorded training/validation loss and validation Macro-F1 convergence across saved text training runs (audited validation accuracy 0.797, Macro-F1 0.770, ECE 0.020).}
+\label{fig:text-convergence}
+\end{figure}
+
+Figures~\ref{fig:cm-grid} through~\ref{fig:pr-grid} display the confusion matrices, one-vs-rest ROC curves, and precision-recall curves generated directly from the saved modality evaluation files in \texttt{eval/results/}.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.32\textwidth]{figures/audio_confusion_matrix.png}
+\hfill
+\includegraphics[width=0.32\textwidth]{figures/text_confusion_matrix.png}
+\hfill
+\includegraphics[width=0.32\textwidth]{figures/vision_confusion_matrix.png}
+\caption{Saved-run confusion matrices for Audio ($N=32$, left), Text ($N=12$, center), and Vision ($N=37$, right).}
+\label{fig:cm-grid}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.32\textwidth]{figures/audio_roc.png}
+\hfill
+\includegraphics[width=0.32\textwidth]{figures/text_roc.png}
+\hfill
+\includegraphics[width=0.32\textwidth]{figures/vision_roc.png}
+\caption{Saved-run one-vs-rest ROC curves for Audio (left), Text (center), and Vision (right).}
+\label{fig:roc-grid}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.32\textwidth]{figures/audio_precision_recall.png}
+\hfill
+\includegraphics[width=0.32\textwidth]{figures/text_precision_recall.png}
+\hfill
+\includegraphics[width=0.32\textwidth]{figures/vision_precision_recall.png}
+\caption{Saved-run precision-recall curves for Audio (left), Text (center), and Vision (right).}
+\label{fig:pr-grid}
+\end{figure}
+
+\section{Isolated Flask Route Latency Benchmarks}
+\label{sec:latency}
+
+To quantify HTTP routing, payload validation, orchestration dispatch, serialization, and temporary SQLite storage overhead independently of neural network execution, \texttt{report\_artifacts/benchmark\_test\_client.py} invoked Flask \texttt{app.test\_client()} across 30 measured requests (following 3 warm-up calls) per route using deterministic test adapters and synthetic media payloads. Table~\ref{tab:route-latency} reports the observed mean and p95 latencies. All measured endpoints stay well below 20\,ms p95, confirming lightweight orchestration overhead; full GPU inference latency requires separate hardware profiling when neural weights are loaded.
+
+\begin{table}[htbp]
+\centering
+\caption{Isolated Flask \texttt{app.test\_client()} route latency ($n=30$ measured requests per endpoint, deterministic adapters).}
+\label{tab:route-latency}
+\small
+\begin{tabular}{llrrr}
+\toprule
+\textbf{Category} & \textbf{Method and Route} & \textbf{Samples} & \textbf{Mean (ms)} & \textbf{P95 (ms)} \\
+\midrule
+Health & \texttt{GET /api/v1/health} & 30 & 0.349 & 0.426 \\
+Text & \texttt{POST /api/v1/predict} & 30 & 0.461 & 0.585 \\
+Audio & \texttt{POST /api/v1/audio/analyze} & 30 & 10.059 & 12.434 \\
+Vision & \texttt{POST /api/v1/image/predict} & 30 & 7.984 & 9.171 \\
+Multimodal triage & \texttt{POST /api/v1/analyze} & 30 & 15.619 & 17.200 \\
+RAG retrieval & \texttt{POST /api/v1/rag/query} & 30 & 0.413 & 0.498 \\
+Portal reports & \texttt{GET /api/v1/portal/reports} & 30 & 1.432 & 1.688 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Representative End-to-End Test Cases}
+\label{sec:test-cases}
+
+Table~\ref{tab:test-cases} summarizes twelve representative functional, safety, and authorization test cases drawn directly from the executed 324-test fast suite.
+
+\begin{longtable}{p{0.08\textwidth}p{0.23\textwidth}p{0.28\textwidth}p{0.27\textwidth}p{0.07\textwidth}}
+\caption{Representative automated test cases verified in the MindCare regression suite.}\label{tab:test-cases}\\
+\toprule
+\textbf{ID} & \textbf{Objective} & \textbf{Steps} & \textbf{Expected Outcome} & \textbf{Status} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{ID} & \textbf{Objective (continued)} & \textbf{Steps} & \textbf{Expected Outcome} & \textbf{Status} \\
+\midrule
+\endhead
+TC-01 & Analyzer contracts and fallbacks & Instantiate adapters with temporary \texttt{ModelPaths}; invoke unavailable fallback. & Consistent contract; fallback explicitly non-diagnostic. & PASS \\
+TC-02 & Crisis guard and RAG contracts & Check crisis phrases; retrieve cited passages; submit empty query. & Delegation succeeds; empty query raises validation error. & PASS \\
+TC-03 & Orchestrator facade delegation & Inject test doubles into \texttt{TriageOrchestrator}; run text, crisis, fusion. & Calls reach collaborators without loading concrete weights. & PASS \\
+TC-04 & Multimodal request validation & Submit empty and malformed payloads to \texttt{/api/v1/analyze}. & Structured 400/422 client error; no fabricated output. & PASS \\
+TC-05 & Bilingual crisis screening & Submit explicit Urdu script and Roman Urdu crisis phrases. & Both forms flagged by centralized \texttt{CrisisGuard}. & PASS \\
+TC-06 & Safety priority in fusion & Combine benign modality scores with a positive crisis signal. & Crisis overrides to \texttt{CRISIS\_IMMEDIATE}; non-diagnostic. & PASS \\
+TC-07 & Urdu negation preservation & Analyze negated Urdu phrases through text sentiment pipeline. & Negation flips polarity without being stripped. & PASS \\
+TC-08 & Audio quality gating & Pass voiced, silent, and noise WAV clips through audio gate. & Voiced accepted; silence/noise rejected cleanly. & PASS \\
+TC-09 & Image pipeline response shape & Run synthetic image frames through detector/classifier doubles. & Returns structured indicators with \texttt{is\_diagnosis: false}. & PASS \\
+TC-10 & RAG evidence separation & Execute screening service with local corpus active. & Cited educational passages kept distinct from model signals. & PASS \\
+TC-11 & Consent-aware persistence & Save records with consent, query trends, then omit consent. & Scoped history works; unconsented write is rejected. & PASS \\
+TC-12 & Role and scope enforcement & Attempt cross-role and cross-student reads with DB sentinel. & Rejected with 403 prior to any database access. & PASS \\
+\bottomrule
+\end{longtable}
+
+\section{Limitations}
+\label{sec:limitations}
+
+An honest engineering assessment identifies six constraints that govern how current results should be interpreted:
+\begin{enumerate}
+    \item \textbf{Small held-out splits on saved CSV runs.} The saved audio ($N=32$), text ($N=12$), and vision ($N=37$) evaluation files are small baseline manifests and lack subgroup confidence intervals.
+    \item \textbf{Weak baseline vision coverage.} On the saved $N=37$ vision split, overall strict accuracy (0.2432) and macro-F1 (0.2619) remain low despite higher answered-only accuracy (0.8182) at 29.73\% coverage, motivating ongoing ONNX dual-ensemble normalization and domain-adversarial retraining.
+    \item \textbf{Unverified paired multimodal fusion.} Because no paired multi-channel dataset is stored in the repository, cross-modal congruence and fusion gains over single modalities remain verified structurally by unit tests rather than empirically on paired human cohorts.
+    \item \textbf{Separate SQLite stores.} \texttt{accounts.db}, \texttt{mindcare\_care.sqlite3}, and \texttt{mindcare.db} operate as independent schemas without distributed cross-store transactions.
+    \item \textbf{Deterministic adapter timing.} Route-only p95 latencies measure Flask HTTP and serialization overhead, not end-to-end GPU inference throughput.
+    \item \textbf{Non-clinical validation status.} Passing regression suites and synthetic media checks verify software contracts, not prospective clinical effectiveness.
+\end{enumerate}

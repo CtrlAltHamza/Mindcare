@@ -484,7 +484,7 @@ Answer priority:
   4. Friendly error
 
 Environment:
-  GEMINI_API_KEY  (required)
+  GEMINI_API_KEY  (optional hosted provider)
   GROQ_API_KEY    (optional)
 """
 
@@ -635,6 +635,37 @@ def _get_groq_client():
 
 _gemini_sessions: Dict[str, Any] = {}
 _groq_history: Dict[str, list] = {}
+_conversation_history: Dict[str, List[Dict[str, str]]] = {}
+
+
+def _set_session_history(session_id: str, turns: list) -> None:
+    normalized = []
+    for turn in turns:
+        if not isinstance(turn, dict):
+            continue
+        role = turn.get("role")
+        content = turn.get("content")
+        if role in {"user", "assistant"} and isinstance(content, str) and content.strip():
+            normalized.append({"role": role, "content": content.strip()[:4000]})
+    _conversation_history[session_id] = normalized[-10:]
+
+
+def _local_corpus_context(query: str) -> str:
+    try:
+        try:
+            from services.rag_engine import RAGEngine
+        except ModuleNotFoundError:
+            from backend.services.rag_engine import RAGEngine
+        passages = RAGEngine().retrieve(query, top_k=3)
+    except Exception as exc:
+        logger.info("Local knowledge corpus unavailable for support chat: %s", exc)
+        return ""
+
+    return "\n\n".join(
+        f"[Source {index}] ({passage['title']}):\n{passage['text']}"
+        for index, passage in enumerate(passages, 1)
+        if isinstance(passage, dict) and passage.get("text")
+    )
 
 
 def reset_session(session_id: str) -> bool:
@@ -642,6 +673,8 @@ def reset_session(session_id: str) -> bool:
     if _gemini_sessions.pop(session_id, None) is not None:
         removed = True
     if _groq_history.pop(session_id, None) is not None:
+        removed = True
+    if _conversation_history.pop(session_id, None) is not None:
         removed = True
     return removed
 
@@ -746,7 +779,8 @@ def _query_rag(rag_pipeline, query: str) -> Tuple[str, bool]:
     Never returns None, never raises.
     """
     if rag_pipeline is None:
-        return "", False
+        context = _local_corpus_context(query)
+        return context, bool(context)
 
     # ── Path A: pure retrieval (preferred) ────────────────────────────────
     retrieve_fn = getattr(rag_pipeline, "retrieve", None)
@@ -755,14 +789,16 @@ def _query_rag(rag_pipeline, query: str) -> Tuple[str, bool]:
             passages = retrieve_fn(query)
         except Exception as e:
             # Local retrieval failed: do NOT fall through to query(), which may call a
-            # hosted API. Answer without document context instead.
+            # hosted API. Try the deterministic local corpus instead.
             logger.warning("RAG.retrieve failed: %s", e)
-            return "", False
+            context = _local_corpus_context(query)
+            return context, bool(context)
 
         if isinstance(passages, list):
             if not passages:
                 logger.info("RAG retrieved 0 chunks — no documents match")
-                return "", False
+                context = _local_corpus_context(query)
+                return context, bool(context)
 
             filtered = _filter_and_cap(passages)
             if filtered:
@@ -788,12 +824,14 @@ def _query_rag(rag_pipeline, query: str) -> Tuple[str, bool]:
                     return "\n\n".join(blocks), True
             else:
                 logger.info("RAG retrieved %d chunks but none passed filter", len(passages))
-                return "", False
+                context = _local_corpus_context(query)
+                return context, bool(context)
 
     # ── Path B: full query() — may call Gemini internally ─────────────────
     query_fn = getattr(rag_pipeline, "query", None)
     if not callable(query_fn):
-        return "", False
+        context = _local_corpus_context(query)
+        return context, bool(context)
 
     try:
         result = query_fn(query)
@@ -861,6 +899,87 @@ def _build_prompt(user_message: str, rag_context: str) -> str:
         "contain the answer, say so plainly instead of guessing.\n\n"
         f"User: {user_message}"
     )
+
+
+def _conversation_prompt(user_message: str, turns: List[Dict[str, str]]) -> str:
+    if not turns:
+        return user_message
+    recent = "\n".join(
+        f"{'Student' if turn['role'] == 'user' else 'Companion'}: {turn['content']}"
+        for turn in turns[-8:]
+    )
+    return (
+        "Recent support conversation for context (the final line is the current message):\n"
+        f"{recent}\nStudent: {user_message}"
+    )
+
+
+def _offline_companion_reply(user_message: str, rag_context: str = "") -> str:
+    text = user_message.casefold()
+    roman_urdu = bool(
+        re.search(
+            r"\b(mujhe|mein|meri|mera|bohot|bahut|ghabrahat|neend|pareshan|"
+            r"pareshani|tension|hai|hoon|karna|chahiye|raha|rahi)\b",
+            text,
+        )
+    )
+    if re.search(r"\b(counsell?or|therapist|connect me|talk to someone|book a session|appointment)\b", text):
+        reply = (
+            "Main aapko campus counsellor se rabta karne mein madad kar sakta hoon. Appointments & Support mein "
+            "booking options khol kar available slots dekhein."
+            if roman_urdu
+            else "I can help you reach a campus counsellor. Open Appointments & Support to view booking options; "
+            "if you already have a linked counsellor, you can book directly from there."
+        )
+    elif re.search(r"\b(exam|exams|study|studying|assignment|deadline|grades|test)\b", text):
+        reply = (
+            "Aane wale exams ek saath bohot zaroori mehsoos ho sakte hain. Ek aahista saans bahar chhorain, "
+            "phir aglay 20 minutes ke liye sirf ek chhota task chunain aur us ke baad screen se door break lein."
+            if roman_urdu
+            else "Upcoming exams can make everything feel urgent at once. Try one slow exhale, then choose a single "
+            "small task for the next 20 minutes and take a short screen-free break afterward."
+        )
+    elif re.search(r"\b(gaming|game|tilt|tilted|ranked|late.?night|can'?t sleep|cannot sleep)\b", text):
+        reply = (
+            "Raat der tak gaming ke baad jism kuch dair tak alert reh sakta hai. Game pause karein, haath aur "
+            "jabra dheelay karein, pani piyen, aur sone se pehle screen-free wind-down karein."
+            if roman_urdu
+            else "A late gaming session can leave your body keyed up after you stop. Pause the game, unclench your "
+            "hands and jaw, drink some water, and give your eyes a dim, screen-free wind-down before trying to rest."
+        )
+    elif re.search(r"\b(ghabrahat|pareshan|tension|anxious|anxiety|stress|stressed|worry|worried)\b", text):
+        reply = (
+            "Lagta hai yeh baat aap par bhaari hai. Kandhay dheelay karein aur saans andar lene se zara lambi "
+            "bahar chhorain; abhi kis baat mein support sab se zyada madadgar hoga?"
+            if roman_urdu
+            else "It sounds like this is weighing on you. Let your shoulders drop and make the next exhale a little "
+            "longer than the inhale; what feels most important for you to have support with right now?"
+        )
+    elif re.search(r"\b(sad|lonely|low|upset|hurt|tired|exhausted)\b", text):
+        reply = (
+            "Yeh baat share karne ka shukriya. Sab kuch ek saath hal karna zaroori nahi—kya aap batana chahenge "
+            "ke aaj sab se mushkil kya raha, ya hum ek chhota agla qadam sochain?"
+            if roman_urdu
+            else "Thank you for putting that into words. You do not have to solve everything at once—would it help "
+            "to share what has felt hardest today, or think of one gentle next step?"
+        )
+    else:
+        reply = (
+            "Batane ka shukriya. Main sun raha hoon; hum ek waqt mein ek qadam le sakte hain. Aap kis baat se "
+            "shuru karna chahenge?"
+            if roman_urdu
+            else "Thanks for telling me. I'm listening, and we can take this one step at a time; what would feel "
+            "most helpful to focus on first?"
+        )
+
+    if rag_context:
+        excerpt = rag_context[:700].strip()
+        reply += (
+            "\n\nA relevant local wellbeing resource says:\n"
+            f"{excerpt}\n"
+            "This is general educational information, not a diagnosis."
+        )
+    return reply
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1021,10 +1140,16 @@ def _run_turn(
         rag_grounded, len(rag_context) if rag_context else 0, time.time() - t0,
     )
 
-    prompt = _build_prompt(user_message, rag_context)
+    turns = _conversation_history.get(session_id, [])[-8:]
+    history_context = _conversation_prompt(user_message, turns)
+    prompt = _build_prompt(history_context, rag_context)
 
     # ── Cache check ──────────────────────────────────────────────────────
-    ckey = _cache_key(session_id, user_message, rag_context)
+    ckey = _cache_key(
+        session_id,
+        user_message,
+        f"{rag_context}\n{history_context}",
+    )
     cached = _cache_get(ckey)
     if cached is not None:
         logger.info("Returning cached reply (provider=%s)", cached.get("provider"))
@@ -1067,26 +1192,24 @@ def _run_turn(
         result = {
             "status": "success",
             "session_id": session_id,
-            "reply": (
-                "No hosted language model is available right now, so here are the "
-                "most relevant excerpts from your documents:\n\n" + rag_context
-            ),
-            "provider": "rag-only",
+            "reply": _offline_companion_reply(user_message, rag_context),
+            "provider": "offline-local-rag",
             "rag_used": True,
             "latency_ms": int((time.time() - t0) * 1000),
         }
         _cache_put(ckey, result)
         return result
 
-    return {
-        "status": "error",
+    result = {
+        "status": "success",
         "session_id": session_id,
-        "error": "all_providers_unavailable",
-        "reply": (
-            "All AI providers are currently unavailable. "
-            "Please try again in a few minutes."
-        ),
+        "reply": _offline_companion_reply(user_message, rag_context),
+        "provider": "offline-local",
+        "rag_used": rag_grounded,
+        "latency_ms": int((time.time() - t0) * 1000),
     }
+    _cache_put(ckey, result)
+    return result
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1109,6 +1232,15 @@ class MindCareGeminiAgent:
         rag_pipeline: Optional[Any] = None,
     ) -> Dict[str, Any]:
         return _run_turn(session_id, user_message, rag_pipeline)
+
+    @staticmethod
+    def set_session_history(session_id: str, turns: list) -> None:
+        _set_session_history(session_id, turns)
+
+    @staticmethod
+    def offline_reply(user_message: str, rag_pipeline: Optional[Any] = None) -> str:
+        context, _ = _query_rag(rag_pipeline, user_message)
+        return _offline_companion_reply(user_message, context)
 
     @staticmethod
     def reset_session(session_id: str) -> bool:

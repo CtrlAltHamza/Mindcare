@@ -49,6 +49,7 @@ data/*.csv
 # =========================
 # Large Model Weights & Checkpoints (>100MB GitHub Limit)
 # =========================
+model_files/
 models/
 mp_models/
 *.safetensors
@@ -121,7 +122,4 @@ smart_room_sessions/
 __pycache__/
 *.pyc
 
-# Explicitly allow centralized release artifacts
-!model_files/
-!model_files/**
 !.gitattributes

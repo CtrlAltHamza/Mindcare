@@ -1,0 +1,41 @@
+% Context / Level-1 DFD (tikz, sized to \textwidth)
+\begin{figure}[htbp]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  ext/.style={rectangle, draw=orange!70, fill=orange!6, rounded corners, inner sep=5pt, text width=2.9cm, align=center, font=\scriptsize\sffamily},
+  sys/.style={rectangle, draw=teal!70, fill=teal!6, rounded corners, inner sep=6pt, text width=3.4cm, align=center, font=\scriptsize\sffamily},
+  store/.style={cylinder, shape border rotate=90, draw=teal!70, fill=teal!6, inner sep=5pt, text width=2.6cm, align=center, font=\scriptsize\sffamily},
+  flow/.style={-{Stealth[length=2.5mm]}, thick, gray!70}
+]
+  % External entities
+  \node[ext] (student) at (-7,2) {Student};
+  \node[ext] (counsellor) at (-7,-1) {Counsellor};
+  \node[ext] (admin) at (-7,-4) {Admin};
+
+  % System boundary
+  \node[sys, minimum width=11cm, minimum height=7.6cm] (mindcare) at (4.2,-1) {MindCare Platform\\Flask inference API + Express workspace\\+ React frontend};
+
+  % Data stores
+  \node[store] (db) at (11.5,-1) {SQLite accounts.db\\+ vector store};
+  \node[store] (models) at (11.5,-4) {Model artefacts\\./models};
+
+  % Flows in
+  \draw[flow] (student.east) -- (mindcare.west) node[midway, above, font=\tiny\sffamily] {check-in (text, voice, video,\\typing cadence, webcam rPPG)};
+  \draw[flow] (counsellor.east) -- (mindcare.west) node[midway, above, font=\tiny\sffamily] {assign, book, note,\\triage actions};
+  \draw[flow] (admin.east) -- (mindcare.west) node[midway, above, font=\tiny\sffamily] {caseload, assignment,\\audit actions};
+
+  % Flows out
+  \draw[flow] (mindcare.east) -- ++(1.6,0) |- (student.north) node[midway, above, font=\tiny\sffamily, pos=0.25] {Clinical Observation Report,\\stepped-care tier};
+  \draw[flow] (mindcare.east) -- ++(1.6,-1.4) |- (counsellor.north) node[midway, above, font=\tiny\sffamily, pos=0.25] {triage queue, trajectory\\forecast, crisis alert};
+  \draw[flow] (mindcare.east) -- ++(1.6,-2.8) |- (admin.north) node[midway, above, font=\tiny\sffamily, pos=0.25] {cohort analytics,\\audit logs};
+
+  % System <-> stores
+  \draw[flow] (mindcare) -- (db) node[midway, above, font=\tiny\sffamily] {read/write screening,\\reports, alerts};
+  \draw[flow] (mindcare) -- (models) node[midway, right, font=\tiny\sffamily] {load model weights};
+
+  \node[font=\tiny\sffamily, text=gray] at (4.2,-5.4) {Context / Level-1 DFD --- external entities, system boundary, data stores, and data flows.};
+\end{tikzpicture}}
+\caption{Context (Level-1) data-flow diagram.}
+\label{fig:dfd}
+\end{figure}

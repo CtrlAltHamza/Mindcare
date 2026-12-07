@@ -1,5 +1,7 @@
+// This portal helps counsellors review their assigned caseload and follow-up work.
+// It displays saved observations and appointments without making new clinical judgments.
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Calendar, CheckCircle2, ClipboardList, FileText, Plus, Search } from 'lucide-react';
+import { AlertTriangle, BookOpen, Calendar, CheckCircle2, ClipboardList, FileText, Pill, Plus, Search } from 'lucide-react';
 import type {
   AppointmentRecord,
   CounsellorPatientSummary,
@@ -7,6 +9,7 @@ import type {
   UserProfile,
 } from '../types/mindcare';
 import { AssessmentTrendChart } from './SvgCharts';
+import { ClinicalAssistantView } from './ClinicalAssistantView';
 import { fetchFlask } from '../utils/apiConfig';
 
 const PRIORITY_RANK: Record<SteppedCarePriority, number> = {
@@ -15,6 +18,7 @@ const PRIORITY_RANK: Record<SteppedCarePriority, number> = {
   LOW_ROUTINE: 1,
 };
 
+// Uses existing alerts and check-in details to sort follow-up work.
 function deriveSteppedPriority(item: CounsellorPatientSummary): SteppedCarePriority {
   if (item.steppedPriority) return item.steppedPriority;
   const s = item.latestScreening;
@@ -60,6 +64,7 @@ interface MoodHistoryEntry {
   masked_affect_flag: boolean;
 }
 
+// Loads patient summaries and lets the counsellor open reports or plan follow-ups.
 export function CounsellorPortal({
   counsellor,
   authToken,
@@ -72,15 +77,21 @@ export function CounsellorPortal({
   const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
+  const [feedbackIsError, setFeedbackIsError] = useState(false);
   const [moodHistory, setMoodHistory] = useState<MoodHistoryEntry[]>([]);
   const [moodHistorySummary, setMoodHistorySummary] = useState<string | null>(null);
   const [moodHistoryError, setMoodHistoryError] = useState<string | null>(null);
+  const [clinicalAssistantOpen, setClinicalAssistantOpen] = useState(false);
 
   // Assign Therapy Plan state
   const [planTitle, setPlanTitle] = useState('');
   const [planModality, setPlanModality] = useState('CBT + Behavioral Activation');
   const [planGoals, setPlanGoals] = useState('');
   const [planMilestonesText, setPlanMilestonesText] = useState('');
+  const [medicationName, setMedicationName] = useState('');
+  const [medicationDosage, setMedicationDosage] = useState('');
+  const [medicationSchedule, setMedicationSchedule] = useState('');
+  const [medicationNotes, setMedicationNotes] = useState('');
 
   // Session Note state
   const [noteDraftByAppt, setNoteDraftByAppt] = useState<Record<string, string>>({});
@@ -99,61 +110,30 @@ export function CounsellorPortal({
 
     try {
       let loadedCaseload: CounsellorPatientSummary[] = [];
-      let bootRes = await fetchFlask('/api/v1/portal/bootstrap', { headers }, {
-        fallbackOnNotFound: true,
+      const bootRes = await fetchFlask('/api/v1/portal/bootstrap', { headers }, {
+        fallbackOnNetworkError: false,
       });
       if (!bootRes.ok) {
-        bootRes = await fetchFlask(`/api/counsellor/${counsellor.id}/caseload`, { headers }, {
-          fallbackOnNotFound: true,
-        });
+        const data = await bootRes.json().catch(() => ({}));
+        throw new Error(data.error || `Could not load counsellor caseload (${bootRes.status}).`);
       }
-      if (bootRes.ok) {
-        const data = await bootRes.json();
-        loadedCaseload = data.caseload || [];
-        if (Array.isArray(data.appointments)) {
-          setPortalAppointments(data.appointments);
-        }
-      }
-
-      // Flask may answer 200 without a `caseload` (e.g. the base portal bootstrap).
-      // Retry the same-origin Express routes, which own the workspace caseload shape.
-      if (loadedCaseload.length === 0) {
-        try {
-          const localRes = await fetch('/api/v1/portal/bootstrap', { headers });
-          if (localRes.ok) {
-            const localData = await localRes.json();
-            if (Array.isArray(localData.caseload)) {
-              loadedCaseload = localData.caseload;
-              if (Array.isArray(localData.appointments)) {
-                setPortalAppointments(localData.appointments);
-              }
-            }
-          }
-          if (loadedCaseload.length === 0) {
-            const localCaseloadRes = await fetch(
-              `/api/counsellor/${counsellor.id}/caseload`,
-              { headers }
-            );
-            if (localCaseloadRes.ok) {
-              const localCaseloadData = await localCaseloadRes.json();
-              if (Array.isArray(localCaseloadData.caseload)) {
-                loadedCaseload = localCaseloadData.caseload;
-              }
-            }
-          }
-        } catch {
-          // Keep whatever was loaded (possibly empty) — render an empty-state below.
-        }
+      const data = await bootRes.json();
+      loadedCaseload = Array.isArray(data.caseload) ? data.caseload : [];
+      if (Array.isArray(data.appointments)) {
+        setPortalAppointments(data.appointments);
       }
 
       const apptRes = await fetchFlask('/api/v1/portal/appointments', { headers }, {
-        fallbackOnNotFound: true,
+        fallbackOnNetworkError: false,
       });
       if (apptRes.ok) {
         const apptData = await apptRes.json();
         if (Array.isArray(apptData.appointments)) {
           setPortalAppointments(apptData.appointments);
         }
+      } else {
+        const apptData = await apptRes.json().catch(() => ({}));
+        throw new Error(apptData.error || `Could not load appointments (${apptRes.status}).`);
       }
 
       const sorted = [...loadedCaseload]
@@ -170,6 +150,11 @@ export function CounsellorPortal({
       setSelectedPatientId((prev) =>
         prev && sorted.some((c) => c.patient.id === prev) ? prev : sorted[0]?.patient.id || ''
       );
+    } catch (error) {
+      setCaseload([]);
+      setPortalAppointments([]);
+      setFeedbackBanner(error instanceof Error ? error.message : 'Could not load counsellor data.');
+      setFeedbackIsError(true);
     } finally {
       setLoading(false);
     }
@@ -248,10 +233,12 @@ export function CounsellorPortal({
     });
     if (res.ok) {
       setFeedbackBanner(`Alert marked as ${status}.`);
+      setFeedbackIsError(false);
       await loadCaseload();
     } else {
       const err = await res.json().catch(() => ({}));
       setFeedbackBanner(err.error || 'Could not update alert.');
+      setFeedbackIsError(true);
     }
   };
 
@@ -264,46 +251,82 @@ export function CounsellorPortal({
       .filter(Boolean)
       .map((text, idx) => ({ id: `ms-${Date.now()}-${idx}`, text, done: false }));
 
-    const res = await fetch('/api/therapy-plans', {
-      method: 'POST',
-      headers: buildHeaders(true),
-      body: JSON.stringify({
-        patientId: selected.patient.id,
-        counsellorId: counsellor.id,
-        title: planTitle,
-        modality: planModality,
-        goals: planGoals,
-        milestones: milestones.length > 0 ? milestones : [{ id: 'ms-1', text: 'Complete initial check-in milestone', done: false }],
-      }),
-    });
-    if (res.ok) {
+    try {
+      const res = await fetchFlask('/api/therapy-plans', {
+        method: 'POST',
+        headers: buildHeaders(true),
+        body: JSON.stringify({
+          patientId: selected.patient.id,
+          counsellorId: counsellor.id,
+          title: planTitle,
+          modality: planModality,
+          goals: planGoals,
+          milestones: milestones.length > 0 ? milestones : [{ id: 'ms-1', text: 'Complete initial check-in milestone', done: false }],
+        }),
+      }, { fallbackOnNetworkError: false });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not assign therapy plan.');
       setPlanTitle('');
       setPlanGoals('');
       setPlanMilestonesText('');
       setFeedbackBanner(`Assigned therapy plan to ${selected.patient.name}.`);
+      setFeedbackIsError(false);
       await loadCaseload();
-    } else {
-      const err = await res.json().catch(() => ({}));
-      setFeedbackBanner(err.error || 'Could not assign therapy plan.');
+    } catch (error) {
+      setFeedbackBanner(error instanceof Error ? error.message : 'Could not assign therapy plan.');
+      setFeedbackIsError(true);
+    }
+  };
+
+  const handleRecordMedication = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selected || !medicationName.trim() || !medicationDosage.trim() || !medicationSchedule.trim()) return;
+    try {
+      const res = await fetchFlask('/api/medications', {
+        method: 'POST',
+        headers: buildHeaders(true),
+        body: JSON.stringify({
+          patientId: selected.patient.id,
+          name: medicationName.trim(),
+          dosage: medicationDosage.trim(),
+          schedule: medicationSchedule.trim(),
+          prescriberNotes: medicationNotes.trim(),
+        }),
+      }, { fallbackOnNetworkError: false });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not save the medication record.');
+      setMedicationName('');
+      setMedicationDosage('');
+      setMedicationSchedule('');
+      setMedicationNotes('');
+      setFeedbackBanner(`Medication record saved for ${selected.patient.name}.`);
+      setFeedbackIsError(false);
+      await loadCaseload();
+    } catch (error) {
+      setFeedbackBanner(error instanceof Error ? error.message : 'Could not save the medication record.');
+      setFeedbackIsError(true);
     }
   };
 
   const handleSaveSessionNote = async (apptId: string, markCompleted: boolean) => {
     const notes = noteDraftByAppt[apptId] ?? '';
-    const res = await fetch(`/api/appointments/${apptId}`, {
-      method: 'PATCH',
-      headers: buildHeaders(true),
-      body: JSON.stringify({
-        status: markCompleted ? 'completed' : 'scheduled',
-        sessionNotes: notes,
-      }),
-    });
-    if (res.ok) {
+    try {
+      const res = await fetchFlask(`/api/appointments/${apptId}`, {
+        method: 'PATCH',
+        headers: buildHeaders(true),
+        body: JSON.stringify({
+          status: markCompleted ? 'completed' : 'scheduled',
+          sessionNotes: notes,
+        }),
+      }, { fallbackOnNetworkError: false });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not save session documentation.');
       setFeedbackBanner('Clinical session documentation saved.');
+      setFeedbackIsError(false);
       await loadCaseload();
-    } else {
-      const err = await res.json().catch(() => ({}));
-      setFeedbackBanner(err.error || 'Could not save session documentation.');
+    } catch (error) {
+      setFeedbackBanner(error instanceof Error ? error.message : 'Could not save session documentation.');
+      setFeedbackIsError(true);
     }
   };
 
@@ -317,8 +340,33 @@ export function CounsellorPortal({
 
   if (!loading && caseload.length === 0) {
     return (
-      <div className="bg-[#101B17]/92 backdrop-blur-md border border-[#1F322A] rounded-2xl p-8 text-sm text-[#A5BBB0]">
-        No students are assigned to you yet. Once a student is linked, their full screening reports, timestamps, and risk status will appear here.
+      <div className="space-y-4">
+        <div className="bg-[#101B17]/92 backdrop-blur-md border border-[#1F322A] rounded-2xl p-8 text-sm text-[#A5BBB0]">
+          {feedbackBanner && (
+            <p className="mb-3 rounded-lg border border-rose-700/60 bg-rose-950/50 px-3 py-2 text-rose-200">
+              {feedbackBanner}
+            </p>
+          )}
+          {feedbackIsError
+            ? 'Could not load your assigned students. Check the connection and try again.'
+            : 'No students are assigned to you yet. Once a student is linked, their screening reports and appointments will appear here.'}
+          {feedbackIsError && (
+            <button type="button" onClick={() => void loadCaseload()} className="ml-2 underline text-emerald-300">
+              Retry
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setClinicalAssistantOpen((open) => !open)}
+            className="mt-4 flex items-center gap-2 rounded-lg border border-[#243A31] bg-[#14221C] px-3 py-2 text-xs text-[#E6EFEA]"
+          >
+            <BookOpen className="h-4 w-4 text-emerald-400" />
+            {clinicalAssistantOpen ? 'Hide Clinical Reference' : 'Open Clinical Reference'}
+          </button>
+        </div>
+        {clinicalAssistantOpen && (
+          <ClinicalAssistantView authToken={authToken} activePatient={null} />
+        )}
       </div>
     );
   }
@@ -336,12 +384,28 @@ export function CounsellorPortal({
               {counsellor.name} · {counsellor.specialization} · {caseload.length} student record(s) · {portalAppointments.filter((a) => a.status === 'scheduled').length} scheduled appointment(s)
             </p>
           </div>
+          <button
+            type="button"
+            onClick={() => setClinicalAssistantOpen((open) => !open)}
+            className="flex items-center gap-2 rounded-lg border border-[#243A31] bg-[#14221C] px-3 py-2 text-xs text-[#E6EFEA]"
+          >
+            <BookOpen className="h-4 w-4 text-emerald-400" />
+            {clinicalAssistantOpen ? 'Hide Clinical Reference' : 'Clinical Reference'}
+          </button>
           {feedbackBanner && (
-            <div className="text-xs font-medium text-emerald-200 bg-emerald-950/60 border border-emerald-700/60 rounded-lg px-3 py-1.5">
+            <div className={`text-xs font-medium rounded-lg px-3 py-1.5 border ${
+              feedbackIsError
+                ? 'text-rose-200 bg-rose-950/60 border-rose-700/60'
+                : 'text-emerald-200 bg-emerald-950/60 border-emerald-700/60'
+            }`}>
               {feedbackBanner}
             </div>
           )}
         </div>
+
+        {clinicalAssistantOpen && (
+          <ClinicalAssistantView authToken={authToken} activePatient={selected?.patient || null} />
+        )}
 
         {/* Stepped-Care Filter Strip + Search */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
@@ -763,6 +827,52 @@ export function CounsellorPortal({
                     ))}
                   </div>
                 )}
+
+                <form onSubmit={handleRecordMedication} className="border-t border-[#1F322A] pt-4 space-y-2.5">
+                  <h4 className="text-xs font-semibold text-[#C5D5CD] flex items-center gap-1.5">
+                    <Pill className="h-3.5 w-3.5 text-emerald-400" />
+                    Record Clinician-Directed Medication
+                  </h4>
+                  <input
+                    type="text"
+                    required
+                    value={medicationName}
+                    onChange={(e) => setMedicationName(e.target.value)}
+                    placeholder="Medication name"
+                    className="w-full rounded-lg border border-[#243A31] bg-[#0B1410] px-3 py-2 text-xs text-[#E6EFEA]"
+                  />
+                  <div className="grid sm:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      required
+                      value={medicationDosage}
+                      onChange={(e) => setMedicationDosage(e.target.value)}
+                      placeholder="Dosage"
+                      className="rounded-lg border border-[#243A31] bg-[#0B1410] px-3 py-2 text-xs text-[#E6EFEA]"
+                    />
+                    <input
+                      type="text"
+                      required
+                      value={medicationSchedule}
+                      onChange={(e) => setMedicationSchedule(e.target.value)}
+                      placeholder="Schedule"
+                      className="rounded-lg border border-[#243A31] bg-[#0B1410] px-3 py-2 text-xs text-[#E6EFEA]"
+                    />
+                  </div>
+                  <textarea
+                    rows={2}
+                    value={medicationNotes}
+                    onChange={(e) => setMedicationNotes(e.target.value)}
+                    placeholder="Prescriber notes"
+                    className="w-full rounded-lg border border-[#243A31] bg-[#0B1410] px-3 py-2 text-xs text-[#E6EFEA]"
+                  />
+                  <button
+                    type="submit"
+                    className="w-full rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-500"
+                  >
+                    Save Medication Record
+                  </button>
+                </form>
               </div>
             </div>
           </div>

@@ -1,3 +1,5 @@
+// This screen guides a person through short, gentle movement breaks.
+// Camera checks are used only to give exercise feedback.
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -58,6 +60,7 @@ const EXERCISES: ExerciseDef[] = [
   },
 ];
 
+// Runs the selected exercise, requests frame checks, and tracks simple progress.
 export function GuidedExercisesVerifier({
   patient,
   onRefreshWorkspace,

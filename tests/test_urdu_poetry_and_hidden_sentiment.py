@@ -6,6 +6,8 @@ import os
 import sys
 import pytest
 
+pytestmark = [pytest.mark.slow, pytest.mark.model_eval]
+
 sys.path.insert(0, os.path.abspath("backend"))
 
 from modules.text.urdu_sentiment import analyze_urdu_sentiment

@@ -1,5 +1,10 @@
 import React from 'react';
-import type { AssessmentRecord, ScreeningRecord } from '../types/mindcare';
+import type {
+  AssessmentRecord,
+  AudioProsodyMetrics,
+  ScreeningRecord,
+  VisionMetrics,
+} from '../types/mindcare';
 
 export function BehavioralRadarChart({ screening }: { screening: ScreeningRecord | null }) {
   const size = 260;
@@ -239,12 +244,18 @@ export function AssessmentTrendChart({
   );
 }
 
-export function FacialLandmarkMapSvg({ screening }: { screening: ScreeningRecord }) {
-  const vm = screening.visionMetrics;
+export function FacialLandmarkMapSvg({
+  screening,
+  metrics,
+}: {
+  screening: ScreeningRecord;
+  metrics?: Partial<VisionMetrics> | null;
+}) {
+  const vm = metrics ?? screening.visionMetrics;
   const browTension = vm?.upperFaceTension ?? 0.38;
   const smile = vm?.maskedAffectSignal ?? 0.35;
   const droop = vm?.aus?.find((a) => a.au === 'AU43')?.activation ?? 0.32;
-  const tilt = vm ? Math.round((vm.psychomotorSlumping - 0.35) * 14) : 2;
+  const tilt = vm ? Math.round(((vm.psychomotorSlumping ?? 0.35) - 0.35) * 14) : 2;
   const browDropPx = browTension * 5.5;
   const mouthCurveY = 122 + (smile - 0.35) * 14;
 
@@ -254,7 +265,7 @@ export function FacialLandmarkMapSvg({ screening }: { screening: ScreeningRecord
         viewBox="0 0 240 200"
         className="w-full max-w-[260px] mx-auto rounded-lg border border-[#1E3129] print:border-slate-200 bg-[#08100D] print:bg-slate-50"
         role="img"
-        aria-label="Annotated 468-point facial landmark map"
+        aria-label="Summary-derived facial landmark and action-unit map"
       >
         <g transform={`rotate(${tilt} 120 100)`}>
           {/* Face contour mesh */}
@@ -313,7 +324,7 @@ export function FacialLandmarkMapSvg({ screening }: { screening: ScreeningRecord
         </g>
 
         <text x="10" y="18" className="fill-[#95ABA0] print:fill-slate-600 font-mono-tabular text-[9px]">
-          468-Pt Landmarks · Tilt {tilt}°
+          Landmark/AU summary · Tilt {tilt}°
         </text>
         <text x="10" y="190" className="fill-amber-300 print:fill-amber-700 font-mono-tabular text-[9px]">
           AU04 {browTension.toFixed(2)} · AU12 {smile.toFixed(2)} · AU43 {droop.toFixed(2)}
@@ -323,13 +334,19 @@ export function FacialLandmarkMapSvg({ screening }: { screening: ScreeningRecord
   );
 }
 
-export function AudioMelSpectrogramSvg({ screening }: { screening: ScreeningRecord }) {
-  const am = screening.audioMetrics;
+export function AudioMelSpectrogramSvg({
+  screening,
+  metrics,
+}: {
+  screening: ScreeningRecord;
+  metrics?: Partial<AudioProsodyMetrics> | null;
+}) {
+  const am = metrics ?? screening.audioMetrics;
   const cols = 24;
   const rows = 8;
-  const rms = am?.rmsEnergy ?? 0.14;
-  const pitchShift = am?.pitchSemitoneDelta ?? -1.2;
-  const pauseRatio = am?.pauseRatio ?? 0.25;
+  const rms = am?.rmsEnergy ?? am?.rms_energy ?? 0.14;
+  const pitchShift = am?.pitchSemitoneDelta ?? am?.pitch_semitone_delta ?? -1.2;
+  const pauseRatio = am?.pauseRatio ?? am?.pause_ratio ?? 0.25;
 
   const cells: Array<{ x: number; y: number; intensity: number }> = [];
   for (let c = 0; c < cols; c++) {

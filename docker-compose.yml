@@ -1,9 +1,24 @@
 services:
-  backend:
-    build: .
-    ports: ["5000:5000"]
-    env_file: [backend/.env]
+  mindcare-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    environment:
+      MINDCARE_MODEL_ROOT: /app/model_files
+      PORT: "7860"
     volumes:
-      - ./data/uploads:/data/uploads      # uploads + registry.json persist here
-      - ./models:/models                  # put trained weights here (git-ignored)
+      - ./model_files:/app/model_files
+    ports:
+      - "7860:7860"
+    restart: unless-stopped
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN}
+    depends_on:
+      - mindcare-api
     restart: unless-stopped

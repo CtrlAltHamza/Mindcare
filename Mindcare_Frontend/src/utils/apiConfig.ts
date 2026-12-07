@@ -47,7 +47,7 @@ export function setFlaskApiBaseOverride(value: string): void {
 export async function fetchFlask(
   path: string,
   init: RequestInit = {},
-  options: { fallbackOnNotFound?: boolean } = {}
+  options: { fallbackOnNotFound?: boolean; fallbackOnNetworkError?: boolean } = {}
 ): Promise<Response> {
   const base = getFlaskApiBase();
   try {
@@ -59,7 +59,8 @@ export async function fetchFlask(
       return fetch(path, init);
     }
     return response;
-  } catch {
+  } catch (error) {
+    if (options.fallbackOnNetworkError === false) throw error;
     return fetch(path, init);
   }
 }

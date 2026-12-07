@@ -1,0 +1,30 @@
+\section{Prerequisites and Environment Setup}
+Deployment requires Python~3.11 or 3.12 with the project virtual environment (\texttt{.venv}), Node.js (v20+) with \texttt{npm}, Git LFS for large binary weights, and \texttt{ffmpeg} on \texttt{PATH} for browser audio decoding. The reference workstation profile uses an NVIDIA RTX~3060 GPU (6\,GB VRAM) with peak VRAM kept below 4\,GB and CPU fallback for ONNX, MediaPipe, and rPPG processing.
+
+\section{Retrieving Model Artifacts and Seeding RAG}
+From the repository root (\texttt{E:\textbackslash mindcare}), initialize Git LFS, fetch tracked model checkpoints, and seed the offline clinical vector store:
+\begin{lstlisting}[language=bash]
+git lfs install
+git lfs pull
+.\.venv\Scripts\python.exe seed_clinical_rag.py
+\end{lstlisting}
+If artifacts reside outside \texttt{./model\_files}, configure \texttt{MINDCARE\_MODEL\_ROOT} prior to startup. Production deployments must override development defaults for \texttt{MINDCARE\_API\_KEY}, \texttt{COUNSELLOR\_AUTH\_SECRET}, and \texttt{MINDCARE\_RETENTION} (\texttt{consent} or \texttt{off}).
+
+\section{Starting Backend and Frontend Services}
+Launch the unified Flask inference and portal server (default port 5000) in one terminal, and verify readiness via \texttt{GET /api/v1/health}:
+\begin{lstlisting}[language=bash]
+.\.venv\Scripts\Activate.ps1
+python backend\app.py
+\end{lstlisting}
+In a second terminal, launch the React~19 / Express workspace portal (configured via \texttt{FLASK\_BACKEND\_URL} and \texttt{MINDCARE\_DB\_PATH}):
+\begin{lstlisting}[language=bash]
+cd Mindcare_Frontend
+npm install
+npm run dev
+\end{lstlisting}
+
+\section{Student and Counsellor Operational Workflows}
+\begin{itemize}
+    \item \textbf{Student Workflow:} Sign in, review storage consent, complete a multimodal check-in or PHQ-9/GAD-7/PSS-10 assessment, inspect which modalities were analyzed or skipped in the printable Clinical Observation Report, consult cited RAG companion guidance, and book follow-up appointments.
+    \item \textbf{Counsellor Workflow:} Sign in to view the assigned caseload sorted by severity and 7-day forecast trajectory, inspect cross-modal congruence and quality flags, acknowledge crisis alerts, and record review notes or wellness milestones without treating automated indicators as diagnoses.
+\end{itemize}

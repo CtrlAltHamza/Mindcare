@@ -12,9 +12,15 @@ NON_DIAGNOSTIC_DISCLAIMER = (
 
 
 def load_corpus(path=None) -> list:
-    corpus_path = Path(path) if path else (
-        Path(__file__).resolve().parents[2] / "knowledge_base" / "corpus.json"
-    )
+    if path is None:
+        try:
+            from backend.model_paths import ModelPaths
+        except ModuleNotFoundError:
+            from model_paths import ModelPaths
+
+        corpus_path = ModelPaths().knowledge_corpus
+    else:
+        corpus_path = Path(path)
     with corpus_path.open(encoding="utf-8") as source:
         documents = json.load(source)
     required = {"id", "title", "source", "url", "text"}
@@ -26,8 +32,12 @@ def load_corpus(path=None) -> list:
 
 
 class RAGEngine:
-    def __init__(self, documents=None):
-        self.documents = load_corpus() if documents is None else list(documents)
+    def __init__(self, documents=None, corpus_path=None):
+        self.documents = (
+            load_corpus(corpus_path)
+            if documents is None
+            else list(documents)
+        )
 
     @staticmethod
     def _tokens(text: str) -> set:

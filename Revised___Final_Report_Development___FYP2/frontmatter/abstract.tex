@@ -1,0 +1,30 @@
+\chapter*{Abstract}
+\addcontentsline{toc}{chapter}{Abstract}
+
+MindCare is a web-based multimodal platform that organizes text, audio, image,
+video, and structured self-report inputs into descriptive behavioral
+indicators for student-counsellor triage. The system combines a React portal,
+an Express workspace API, Flask inference routes, modality-specific analysis
+modules, multilingual safety checks, a local cited-information retriever, and
+role-scoped persistence. Its backend uses adapter classes and a
+\texttt{TriageOrchestrator} facade while retaining legacy module-level
+entrypoints and REST paths. The implementation is explicitly non-diagnostic:
+model signals are proxies for counsellor review and are not clinical
+diagnoses.
+
+The current fast test run completed with 324 passed tests and 84 slow tests
+deselected. Existing saved prediction files report audio accuracy 0.9375 and
+macro-F1 0.9374 on 32 examples, text accuracy 0.6667 and macro-F1 0.7200 on
+12 examples, and vision accuracy 0.2432 and macro-F1 0.2619 on 37 examples.
+These small saved-run results are baselines, not a new final evaluation. An
+isolated Flask test-client benchmark reported route-only p95 values from
+0.426 ms for health to 17.200 ms for multimodal triage; deterministic
+adapters were used, so those values do not measure real model inference.
+Principal limitations include small evaluation sets, weak vision results,
+separate database stores, and the need for a fresh, reviewed evaluation before
+deployment claims are made.
+
+\vspace{0.2in}
+\noindent\textbf{Keywords:} multimodal analysis, bilingual NLP, counsellor
+triage, role-based access control, retrieval-augmented generation, SQLite,
+non-diagnostic behavioral indicators.

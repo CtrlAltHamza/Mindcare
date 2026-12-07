@@ -1,0 +1,69 @@
+classDiagram
+    class BaseModalityAnalyzer {
+        <<abstract>>
+        +is_ready() bool
+        +validate_input(value) Any
+        +predict(value, kwargs) dict
+        +fallback_result(reason) dict
+    }
+    class BaseRetriever {
+        <<abstract>>
+        +is_ready() bool
+        +retrieve(query, top_k) list
+    }
+    class VisionEmotionAnalyzer {
+        -model_paths ModelPaths
+        +predict(path) dict
+        +predict_video(path) dict
+    }
+    class AudioEmotionAnalyzer {
+        -model_paths ModelPaths
+        +predict(path, language) dict
+    }
+    class TextSentimentAnalyzer {
+        -model_paths ModelPaths
+        +predict(text) dict
+        +predict_batch(texts) list
+    }
+    class CrisisGuard {
+        +check(text, extra_texts) dict
+    }
+    class MultimodalFusionEngine {
+        +fuse(modalities, crisis, observations, reliabilities) dict
+    }
+    class ClinicalRAGRetriever {
+        +retrieve(query, top_k) list
+    }
+    class TriageOrchestrator {
+        +analyze_image(path) tuple
+        +analyze_audio(path, kwargs) dict
+        +analyze_video(path, kwargs) dict
+        +analyze_text(text) dict
+        +check_crisis(text, extra_texts) dict
+        +fuse_behavioral_signals(...) dict
+    }
+    class ModelPaths {
+        +root Path
+        +vision_vit Path
+        +audio_probe Path
+        +fusion_stacker Path
+    }
+    class LateFusion {
+        +threshold float
+        +predict(per_modality, crisis, visual_obs) dict
+    }
+
+    BaseModalityAnalyzer <|-- VisionEmotionAnalyzer
+    BaseModalityAnalyzer <|-- AudioEmotionAnalyzer
+    BaseModalityAnalyzer <|-- TextSentimentAnalyzer
+    BaseRetriever <|-- ClinicalRAGRetriever
+    TriageOrchestrator *-- VisionEmotionAnalyzer
+    TriageOrchestrator *-- AudioEmotionAnalyzer
+    TriageOrchestrator *-- TextSentimentAnalyzer
+    TriageOrchestrator *-- CrisisGuard
+    TriageOrchestrator *-- MultimodalFusionEngine
+    TriageOrchestrator o-- ClinicalRAGRetriever
+    MultimodalFusionEngine ..> LateFusion
+    VisionEmotionAnalyzer ..> ModelPaths
+    AudioEmotionAnalyzer ..> ModelPaths
+    TextSentimentAnalyzer ..> ModelPaths

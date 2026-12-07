@@ -16,6 +16,7 @@ import { fetchFlask } from '../utils/apiConfig';
 
 interface SupportChatViewProps {
   patient: UserProfile;
+  authToken: string | null;
   counsellors: UserProfile[];
   assignedCounsellor: UserProfile | null;
   chatMessages: ChatMessage[];
@@ -33,6 +34,7 @@ const QUICK_PROMPTS = [
 
 export function SupportChatView({
   patient,
+  authToken,
   counsellors,
   assignedCounsellor,
   chatMessages,
@@ -44,11 +46,34 @@ export function SupportChatView({
   const [sending, setSending] = useState(false);
   const [actionStatus, setActionStatus] = useState<string | null>(null);
   const [chatError, setChatError] = useState<string | null>(null);
+  const [threadMessages, setThreadMessages] = useState(chatMessages);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    let active = true;
+    const loadMessages = async () => {
+      try {
+        const res = await fetchFlask(`/api/patient/${encodeURIComponent(patient.id)}/workspace`, {
+          headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
+        }, { fallbackOnNetworkError: false });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `Could not load chat history (${res.status}).`);
+        if (active && Array.isArray(data.chatMessages)) setThreadMessages(data.chatMessages);
+      } catch (error) {
+        if (active) {
+          setChatError(error instanceof Error ? error.message : 'Could not load chat history.');
+        }
+      }
+    };
+    void loadMessages();
+    return () => {
+      active = false;
+    };
+  }, [authToken, patient.id]);
+
+  useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [chatMessages.length]);
+  }, [threadMessages.length]);
 
   const sendMessage = async (textToSend: string) => {
     const trimmed = textToSend.trim();
@@ -62,14 +87,17 @@ export function SupportChatView({
         '/api/chat',
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          },
           body: payload,
         },
-        { fallbackOnNotFound: true }
+        { fallbackOnNetworkError: false }
       );
-      if (!res.ok) throw new Error(`Support chat request failed (${res.status}).`);
-      const data = await res.json();
-      await onRefreshWorkspace();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Support chat request failed (${res.status}).`);
+      if (Array.isArray(data.messages)) setThreadMessages(data.messages);
       if (data.crisisTriggered) {
         onTriggerCrisis(data.crisisMatches || []);
       }
@@ -97,11 +125,16 @@ export function SupportChatView({
     if (actionType === 'link_counsellor') {
       const targetId = suggestedCounsellorId || counsellors[0]?.id;
       if (targetId) {
-        await fetch(`/api/patients/${patient.id}/link-counsellor`, {
+        const res = await fetchFlask(`/api/patients/${patient.id}/link-counsellor`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          },
           body: JSON.stringify({ counsellorId: targetId }),
         });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Could not link this counsellor.');
         const targetName = counsellors.find((c) => c.id === targetId)?.name || 'Counsellor';
         setActionStatus(`Linked directly with ${targetName}. Opening booking slots.`);
         await onRefreshWorkspace();
@@ -127,14 +160,23 @@ export function SupportChatView({
   };
 
   const handleDirectLinkCounsellor = async (counsellorId: string) => {
-    await fetch(`/api/patients/${patient.id}/link-counsellor`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ counsellorId }),
-    });
-    const targetName = counsellors.find((c) => c.id === counsellorId)?.name || 'Counsellor';
-    setActionStatus(`Care link updated to ${targetName}.`);
-    await onRefreshWorkspace();
+    try {
+      const res = await fetchFlask(`/api/patients/${patient.id}/link-counsellor`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify({ counsellorId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not link this counsellor.');
+      const targetName = counsellors.find((c) => c.id === counsellorId)?.name || 'Counsellor';
+      setActionStatus(`Care link updated to ${targetName}.`);
+      await onRefreshWorkspace();
+    } catch (error) {
+      setChatError(error instanceof Error ? error.message : 'Could not link this counsellor.');
+    }
   };
 
   return (
@@ -188,7 +230,7 @@ export function SupportChatView({
 
         {/* Messages */}
         <div className="flex-1 overflow-y-auto px-6 py-5 space-y-4 bg-[#0B1410]/75">
-          {chatMessages.map((msg) => {
+          {threadMessages.map((msg) => {
             const isPatient = msg.sender === 'patient';
             return (
               <div

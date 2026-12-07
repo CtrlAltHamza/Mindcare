@@ -1,0 +1,295 @@
+\chapter{System Design}
+\label{ch:design}
+
+\section{Layered Architecture}
+MindCare separates browser presentation, HTTP and access control,
+application-level orchestration, modality and retrieval domains, and local
+persistence/artifacts. The React application communicates with an Express
+workspace API and can use configured Flask inference routes. Flask remains
+responsible for its existing REST contracts, upload validation, API-key gate,
+and response serialization. This decomposition follows the current
+repository implementation \cite{mindcare_repository}. The inference facade delegates domain work to
+analyzers and service adapters. This decomposition keeps HTTP concerns out of
+the modality classes while retaining compatibility with existing routes and
+module-level inference functions.
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.90\textwidth]{figures/architecture_layered.png}
+\caption{Layered system architecture}
+\label{fig:architecture}
+\end{figure}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/component_diagram.png}
+\caption{Software component boundaries and dependencies}
+\label{fig:components}
+\end{figure}
+
+\section{Object-Oriented Design}
+\subsection{Core classes and responsibilities}
+\begin{description}[leftmargin=2.2in,style=nextline]
+  \item[\texttt{BaseModalityAnalyzer}] Defines readiness, input validation,
+  prediction, and explicit fallback contracts.
+  \item[\texttt{VisionEmotionAnalyzer}] Validates media paths and delegates
+  image, video, and frame analysis to the existing vision runtime.
+  \item[\texttt{AudioEmotionAnalyzer}] Validates audio paths and delegates to
+  the speech/audio inference entrypoint.
+  \item[\texttt{TextSentimentAnalyzer}] Validates text and delegates
+  prediction, safe analysis, and batch prediction.
+  \item[\texttt{CrisisGuard}] Adapts the shared English, Urdu, and Roman Urdu
+  safety detector.
+  \item[\texttt{MultimodalFusionEngine}] Adapts the fusion runtime and
+  provides an explicit unavailable result.
+  \item[\texttt{BaseRetriever}] Defines readiness and cited retrieval.
+  \item[\texttt{ClinicalRAGRetriever}] Validates retrieval requests and
+  delegates to the local \texttt{RAGEngine}.
+  \item[\texttt{TriageOrchestrator}] Composes the modality adapters, safety
+  guard, fusion, and lazy clinical retriever; exposes a facade to the HTTP
+  layer.
+  \item[\texttt{ModelPaths}] Resolves model and corpus artifacts from an
+  explicit root, \texttt{MINDCARE\_MODEL\_ROOT}, or repository defaults.
+\end{description}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/class_diagram.png}
+\caption{Core backend classes and relationships}
+\label{fig:class-diagram}
+\end{figure}
+
+\subsection{Sequence models}
+Figure~\ref{fig:sequence-screening} summarizes a student check-in. The API
+authenticates and validates before invoking orchestration. Available
+analyzers run independently; the safety guard and fusion layer consume the
+resulting evidence. The API then serializes a backwards-compatible response
+and persists only through configured consent and scope rules.
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/sequence_screening.png}
+\caption{Sequence for an authenticated multimodal screening}
+\label{fig:sequence-screening}
+\end{figure}
+
+Figure~\ref{fig:sequence-review} shows the counsellor review path. The
+workspace validates the counsellor token and assignment before reading
+student history or writing a review.
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/sequence_counsellor_review.png}
+\caption{Sequence for counsellor review and follow-up}
+\label{fig:sequence-review}
+\end{figure}
+
+\subsection{Activity model}
+The activity diagram includes consent, input validation, optional analysis,
+safety checks, fusion, response formatting, and consent-dependent persistence.
+If there is no valid input, the workflow returns a validation error rather than
+inventing an analysis result.
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.72\textwidth]{figures/activity.png}
+\caption{Activity model for a consented screening}
+\label{fig:activity}
+\end{figure}
+
+\section{Domain and Data Design}
+The domain consists of a student/patient, counsellor, assignment, screening,
+check-in, safety/triage item, counsellor review, appointment, intervention,
+and cited knowledge passage. A screening links to modality evidence and
+structured assessment data; an assignment links a student to a counsellor;
+reviews and follow-up records are scoped to that relationship. Model
+artifacts, uploaded media, and the knowledge corpus are local files and are
+not represented as rows in a unified SQL database.
+
+\begin{table}[H]
+\centering
+\caption{Persistence stores and principal entities}
+\label{tab:stores}
+\begin{tabularx}{\textwidth}{p{0.25\textwidth}p{0.28\textwidth}X}
+\toprule
+\textbf{Store} & \textbf{Configuration} & \textbf{Principal entities} \\
+\midrule
+Consent-aware care repository & \texttt{MINDCARE\_CARE\_DB}; default
+\texttt{mindcare\_care.sqlite3} & Patients, counsellors, assignments,
+screening records, check-ins, counsellor reviews, triage queue. \\
+Flask portal/workspace database & Repository \texttt{accounts.db} by default &
+Portal users, connections, reports, baselines, mood history, users,
+assignments, telemetry, appointments, interventions, peer posts, alerts,
+workspace screenings and assessments. \\
+Express frontend database & \texttt{MINDCARE\_DB\_PATH}; otherwise
+\texttt{mindcare.db} & Users, screenings, assessments, medications and logs,
+therapy plans, appointments, crisis alerts, chat messages, wellness logs. \\
+Files and artifact registry & \texttt{MINDCARE\_MODEL\_ROOT},
+\texttt{MINDCARE\_UPLOAD\_DIR}, local knowledge corpus & ONNX/model files,
+uploaded media and registry metadata, retrieval corpus and indexes. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Implemented SQL schema families and key relationships}
+\label{tab:schema-families}
+\small
+\begin{tabularx}{\textwidth}{p{0.22\textwidth}X}
+\toprule
+\textbf{Schema family} & \textbf{Table names and key relationships} \\
+\midrule
+Consent-aware care repository &
+\texttt{patients}, \texttt{counselors}, \texttt{caseload\_assignments},
+\texttt{screening\_records}, \texttt{checkin\_entries},
+\texttt{counselor\_reviews}, and \texttt{triage\_queue}. Assignments link
+patient and counsellor IDs; screening records and check-ins reference
+patients; reviews reference both participants and an optional screening;
+triage queue rows reference a screening and patient. \\
+Flask portal and workspace &
+\texttt{portal\_users}, \texttt{counselor\_connections},
+\texttt{saved\_reports}, \texttt{user\_emotion\_baselines},
+\texttt{student\_emotion\_baselines}, \texttt{mood\_history},
+\texttt{counseling\_meetings}, \texttt{users}, \texttt{assignments},
+\texttt{clinical\_reports}, \texttt{patient\_telemetry},
+\texttt{appointments}, \texttt{interventions}, \texttt{peer\_posts},
+\texttt{notifications}, \texttt{workspace\_users},
+\texttt{student\_enrollment\_tokens}, \texttt{workspace\_screenings},
+\texttt{workspace\_assessments}, \texttt{workspace\_medications},
+\texttt{workspace\_medication\_logs}, \texttt{workspace\_therapy\_plans},
+\texttt{workspace\_appointments}, \texttt{workspace\_alerts},
+\texttt{workspace\_chat\_messages}, and \texttt{workspace\_wellness\_logs}.
+Assignments, reports, telemetry, appointments, and interventions reference
+\texttt{users}; legacy portal rows use a separate \texttt{portal\_users}
+identity model. \\
+Express frontend &
+\texttt{users}, \texttt{screenings}, \texttt{assessments},
+\texttt{medications}, \texttt{medication\_logs}, \texttt{therapy\_plans},
+\texttt{appointments}, \texttt{crisis\_alerts}, \texttt{chat\_messages},
+\texttt{wellness\_logs}, and \texttt{student\_enrollment\_tokens}. Most
+records reference a patient; appointments and alerts may also identify a
+counsellor; medication logs reference both medication and patient. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Role values differ between application surfaces. The workspace token model
+uses \texttt{patient} and \texttt{counsellor}; the Flask portal additionally
+stores \texttt{student} and \texttt{admin} roles in its \texttt{users} table,
+and its legacy portal uses \texttt{user} and \texttt{counselor}. The React
+client types use \texttt{patient} and \texttt{counsellor}. These names are
+not interchangeable across database schemas.
+
+The stores have different schemas and database paths; the design does not
+assume transactional consistency across them. Consent-aware care services
+enforce screening/storage consent before relevant persistence. Flask upload
+retention behavior is configurable and should be set explicitly in
+deployment.
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/erd.png}
+\caption{Entity relationships across the independent SQL stores}
+\label{fig:erd}
+\end{figure}
+
+\section{REST API Design}
+Flask preserves legacy paths and adds selected \texttt{/api/v1} routes or
+aliases. When \texttt{MINDCARE\_API\_KEY} is configured, the Flask API-key
+middleware applies to \texttt{/api/*} except health and CORS preflight.
+Workspace endpoints use signed Bearer tokens with role and resource-scope
+checks; the legacy portal API does not use the same token gate and should be
+protected at deployment.
+\begin{longtable}{p{0.12\textwidth}p{0.34\textwidth}p{0.22\textwidth}p{0.25\textwidth}}
+\caption{Principal Flask and workspace API endpoints}\label{tab:api}\\
+\toprule
+\textbf{Method} & \textbf{Path} & \textbf{Access control} & \textbf{Purpose} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Method} & \textbf{Path} & \textbf{Access control} & \textbf{Purpose (continued)} \\
+\midrule
+\endhead
+GET & \texttt{/api/v1/health} & Public & Health and readiness status. \\
+POST & \texttt{/api/predict} & Optional Flask API key & Text indicators. \\
+POST & \texttt{/api/image/predict} & Optional Flask API key & Image analysis. \\
+POST & \texttt{/api/audio/analyze} & Optional Flask API key & Audio, transcript, and prosody analysis. \\
+POST & \texttt{/api/video/predict} & Optional Flask API key & Video analysis and optional audio. \\
+POST & \texttt{/api/analyze} & Optional Flask API key & End-to-end multimodal triage and report assembly. \\
+POST & \texttt{/api/assessment} & Optional Flask API key & Structured questionnaire scoring. \\
+POST & \texttt{/api/rag/query} & Optional Flask API key & Retrieve cited educational material. \\
+POST & \texttt{/api/v1/auth/student-login} & Public login & Authenticate a student and issue a token. \\
+POST & \texttt{/api/v1/auth/counsellor-login} & Public login & Authenticate a counsellor and issue a token. \\
+GET & \texttt{/api/v1/auth/me} & Counsellor Bearer token & Return the authenticated counsellor profile. \\
+GET & \texttt{/api/bootstrap} & Patient/counsellor Bearer token & Return self workspace or assigned caseload context. \\
+POST & \texttt{/api/v1/screenings} & Bearer token; patient self or assigned counsellor & Persist a scoped screening. \\
+POST & \texttt{/api/v1/portal/review-note} & Counsellor token; assigned student & Add a review note and follow-up status. \\
+GET, POST & \texttt{/api/v1/portal/appointments} & Patient/counsellor token; role and assignment scope & Read or request appointments. \\
+GET & \texttt{/api/counsellor/<id>/caseload} & Counsellor token; own ID & Read assigned caseload. \\
+GET, POST & \texttt{/api/portal/reports} & Optional API key; legacy ID/relationship checks & Save or list legacy portal reports. \\
+\bottomrule
+\end{longtable}
+
+The React application also calls the Express API for authentication,
+workspace, analysis, chat, medication, wellness, appointment, and counsellor
+operations. Express uses signed tokens and route-specific patient/counsellor
+scope checks. API clients must use the route-specific contract rather than
+assuming every legacy Flask endpoint has identical authentication behavior.
+\begin{longtable}{p{0.12\textwidth}p{0.34\textwidth}p{0.22\textwidth}p{0.25\textwidth}}
+\caption{Principal Express frontend API endpoints}\label{tab:express-api}\\
+\toprule
+\textbf{Method} & \textbf{Path} & \textbf{Access control} & \textbf{Purpose} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Method} & \textbf{Path} & \textbf{Access control} & \textbf{Purpose (continued)} \\
+\midrule
+\endhead
+GET & \texttt{/api/health} & Public & Frontend API health. \\
+POST & \texttt{/api/v1/auth/student-enroll} & Public enrollment; invitation validation & Create a student account. \\
+POST & \texttt{/api/v1/auth/student-login} & Public login & Authenticate a student. \\
+POST & \texttt{/api/v1/auth/counsellor-login} & Public login & Authenticate a counsellor. \\
+GET & \texttt{/api/bootstrap} & Signed token; self or assigned scope & Load the authorized workspace. \\
+POST & \texttt{/api/v1/analyze} & Signed token; route-level patient/counsellor role checks & Analyze and persist a screening through configured backend path. \\
+POST & \texttt{/api/chat} & Patient token or counsellor token with linked-student scope & Support chat or counsellor retrieval mode. \\
+GET & \texttt{/api/v1/portal/bootstrap} & Patient/counsellor token; role and assignment scope & Load patient or counsellor portal data. \\
+POST & \texttt{/api/v1/portal/review-note} & Counsellor token; assigned student & Add a review note. \\
+GET & \texttt{/api/counsellor/:counsellorId/caseload} & Counsellor token; own ID & Read the counsellor's caseload. \\
+\bottomrule
+\end{longtable}
+
+\section{Technology Stack}
+\begin{table}[H]
+\centering
+\caption{Technology stack observed in the repository}
+\label{tab:technology}
+\begin{tabularx}{\textwidth}{p{0.22\textwidth}p{0.28\textwidth}X}
+\toprule
+\textbf{Layer} & \textbf{Technology} & \textbf{Use} \\
+\midrule
+Inference API & Python 3.11 test environment, Flask & REST endpoints and compatibility integration. \\
+Domain/inference & Python, ONNX artifacts, existing ML modules & Modality analysis, crisis handling, fusion, retrieval. \\
+Frontend & React 19, TypeScript, Vite & Student and counsellor interfaces. \\
+Frontend API & Express 4, TypeScript & Authentication, workspace operations, local pipeline/proxy. \\
+Persistence & SQLite; \texttt{better-sqlite3} in Express & Role, screening, review, appointment, and support records. \\
+Evaluation & pytest, local evaluation harness, scikit-learn and Matplotlib outputs & Regression tests and saved-run evaluation summaries. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Interface Placeholders}
+The following figures reserve space for approved application screenshots.
+They are generated placeholders, not screenshots of a running deployment.
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.88\textwidth]{figures/ui_student_checkin.png}
+\caption{Student check-in interface placeholder}
+\label{fig:ui-student}
+\end{figure}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.88\textwidth]{figures/ui_counsellor_portal.png}
+\caption{Counsellor portal interface placeholder}
+\label{fig:ui-counsellor}
+\end{figure}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.88\textwidth]{figures/ui_admin_portal.png}
+\caption{Administrative portal interface placeholder}
+\label{fig:ui-admin}
+\end{figure}

@@ -1,0 +1,25 @@
+sequenceDiagram
+    autonumber
+    actor Caller
+    participant API as Existing API / Inference Service
+    participant Router as InferenceRouter
+    participant ONNX as OnnxModel (CPUExecutionProvider)
+    participant Python as Configured Python Predictor
+
+    Caller->>API: Submit consented model input
+    API->>Router: Predict with input tensors
+    Router->>ONNX: Load opset-17 graph and execute
+    alt Graph loads and output is valid
+        ONNX-->>Router: Finite tensor outputs and output shapes
+        Router-->>API: runtime=onnx_cpu
+    else ONNX cannot load or execute
+        ONNX-->>Router: Explicit runtime/load error
+        alt Python fallback is configured
+            Router->>Python: Execute existing predictor with original inputs
+            Python-->>Router: Predictor output
+            Router-->>API: runtime=python_fallback and fallback reason
+        else No fallback is configured
+            Router-->>API: Raise explicit inference-unavailable error
+        end
+    end
+    API-->>Caller: Model signal metadata and output; never a diagnosis

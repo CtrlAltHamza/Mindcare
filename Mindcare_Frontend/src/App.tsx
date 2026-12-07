@@ -79,7 +79,7 @@ export default function App() {
     isAppDeepLink(readInitialPath()) ? readInitialPath() : null
   );
   const [authSession, setAuthSession] = useState<AuthSession>(DEFAULT_STUDENT_SESSION);
-  const [roleModalOpen, setRoleModalOpen] = useState(true);
+  const [roleModalOpen, setRoleModalOpen] = useState(false);
   const [moodCheckinOpen, setMoodCheckinOpen] = useState(false);
 
   // 4 Primary Sections + Dedicated Left Sidebar Sub-Tabs
@@ -121,9 +121,15 @@ export default function App() {
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
 
   const navigatePath = useCallback((nextPath: string) => {
-    setRoutePath(nextPath);
-    if (typeof window !== 'undefined' && window.location.pathname !== nextPath) {
-      window.history.pushState({}, '', nextPath);
+    if (typeof window === 'undefined') {
+      setRoutePath(nextPath);
+      return;
+    }
+    const url = new URL(nextPath, window.location.origin);
+    setRoutePath(url.pathname || '/');
+    const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+    if (`${window.location.pathname}${window.location.search}${window.location.hash}` !== nextUrl) {
+      window.history.pushState({}, '', nextUrl);
     }
   }, []);
 
@@ -134,17 +140,35 @@ export default function App() {
   useEffect(() => {
     const onPopState = () => {
       setRoutePath(window.location.pathname || '/');
+      const reportId = new URLSearchParams(window.location.search).get('reportId');
+      if (reportId) {
+        setSelectedScreeningId(reportId);
+        setReportSubTab('executive');
+      }
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
   useEffect(() => {
+    const reportId = new URLSearchParams(window.location.search).get('reportId');
+    if (!reportId) return;
+    setSelectedScreeningId(reportId);
+    setReportSubTab('executive');
+    setActiveSection('report');
+  }, [routePath, screenings.length]);
+
+  useEffect(() => {
     setActiveSection(sectionForPath(routePath));
     if (routePath.startsWith('/counsellor')) {
+      if (authSession.token && authSession.role === 'patient') {
+        setSupportSubTab('book_counsellor');
+        navigatePath('/support');
+        return;
+      }
       setSupportSubTab('counsellor_portal');
     }
-  }, [routePath]);
+  }, [authSession.role, authSession.token, navigatePath, routePath]);
 
   const loadBootstrap = useCallback(async () => {
     if (!authSession.token) return;
@@ -259,6 +283,11 @@ export default function App() {
         return;
       }
       setActiveSection(section);
+      if (section === 'support') {
+        setSupportSubTab((current) =>
+          current === 'counsellor_portal' ? 'book_counsellor' : current
+        );
+      }
       navigatePath(`/${section}`);
       if (section === 'report' && !patient && activePatientId) {
         void loadPatientWorkspace(activePatientId);
@@ -293,6 +322,7 @@ export default function App() {
     setAuthSession(session);
     setActivePatientId(selectedProfile.id);
     setActiveCounsellorId('');
+    setSupportSubTab('book_counsellor');
     setRoleModalOpen(false);
     setActiveSection(sectionForPath(landing));
     navigatePath(landing);
@@ -540,14 +570,14 @@ export default function App() {
     }
     return {
       title: 'Appointments & Support',
-      subtitle: 'Counsellor scheduling, longitudinal scales, offline chat, and staff portal.',
+      subtitle: 'Your appointments, check-in history, and private support chat.',
       activeItemId: supportSubTab,
       onSelect: (id) => setSupportSubTab(id as SupportSubTab),
       items: [
         {
           id: 'book_counsellor',
           label: 'Book Campus Counsellor',
-          subtitle: 'Slots, linking, meds & therapy plans',
+          subtitle: 'Available slots and your scheduled sessions',
           badge: scheduledCount || null,
           icon: CalendarHeart,
         },
@@ -560,8 +590,8 @@ export default function App() {
         },
         {
           id: 'clinical_chat',
-          label: 'Offline Clinical Reference Chat',
-          subtitle: 'Patient support & clinical RAG (/api/chat)',
+          label: 'Offline Support Chat',
+          subtitle: 'Private student support and grounding',
           badge: chatMessages.length || null,
           icon: MessageSquareHeart,
         },
@@ -636,7 +666,7 @@ export default function App() {
   const showCounsellorPortal = authSession.role === 'counsellor' && activeSection === 'support';
   const noAssignedStudents = authSession.role === 'counsellor' && bootstrapLoaded && patients.length === 0;
 
-  if (routePath.startsWith('/counsellor') && (authSession.role !== 'counsellor' || !authSession.token)) {
+  if (routePath.startsWith('/counsellor') && !authSession.token) {
     return (
       <RoleGate
         initialMode="counsellor_login"
@@ -676,7 +706,6 @@ export default function App() {
         onSelectSection={handleSelectSection}
         authSession={authSession}
         activePatientName={patient?.name}
-        onOpenRoleModal={() => setRoleModalOpen(true)}
         onLogoutCounsellor={handleLogoutCounsellor}
         onTriggerHelpline={() => {
           setCrisisAutoTriggered(false);
@@ -765,9 +794,14 @@ export default function App() {
                     activeSubTab={checkInSubTab}
                     onSubTabChange={setCheckInSubTab}
                     onScreeningComplete={handleScreeningComplete}
-                    onOpenReport={() => {
+                    onOpenReport={(reportId) => {
+                      if (reportId) setSelectedScreeningId(reportId);
                       setReportSubTab('executive');
-                      handleSelectSection('report');
+                      navigatePath(
+                        reportId
+                          ? `/report?reportId=${encodeURIComponent(reportId)}`
+                          : '/report'
+                      );
                     }}
                     onOpenWellness={() => {
                       setSanctuarySubTab('pose_exercises');
@@ -803,8 +837,11 @@ export default function App() {
                         setSanctuarySubTab('games');
                         handleSelectSection('sanctuary');
                       }}
+                      onOpenAppointments={() => {
+                        setSupportSubTab('book_counsellor');
+                        handleSelectSection('support');
+                      }}
                       onOpenCareFocus={handleNavigateCareFocus}
-                      onOpenCounsellorLogin={() => setRoleModalOpen(true)}
                       onFollowupRequested={() => loadPatientWorkspace(patient.id)}
                     />
                   ) : (
@@ -852,7 +889,11 @@ export default function App() {
                       setActivePatientId(pid);
                       if (reportId) setSelectedScreeningId(reportId);
                       setReportSubTab('executive');
-                      handleSelectSection('report');
+                      navigatePath(
+                        reportId
+                          ? `/report?reportId=${encodeURIComponent(reportId)}`
+                          : '/report'
+                      );
                     }}
                     onNavigateSanctuaryExercise={handleNavigateCareFocus}
                     onSelectSubTab={setSupportSubTab}

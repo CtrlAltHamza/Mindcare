@@ -487,7 +487,7 @@ def test_urdu_checkpoint_loads_or_reports_unavailable():
     assert res["status"] == "language_not_supported" and "dominant_emotion" not in res
 
 
-def test_urdu_text_sentiment_blends_model_without_normalizing_negation(monkeypatch):
+def test_urdu_text_sentiment_uses_only_temperature_scaled_model_probabilities(monkeypatch):
     from types import SimpleNamespace
     import torch
     import modules.text.urdu_sentiment as US
@@ -496,34 +496,79 @@ def test_urdu_text_sentiment_blends_model_without_normalizing_negation(monkeypat
         def __call__(self, *args, **kwargs):
             return {"input_ids": torch.tensor([[1]])}
 
+    logits = torch.tensor([[5.0, 0.0, 0.0, 0.0, 0.0, 0.0]])
+
     class FakeModel:
         def __call__(self, **kwargs):
-            return SimpleNamespace(logits=torch.tensor([[10.0, 0, 0, 0, 0, 0]]))
+            return SimpleNamespace(logits=logits)
 
     monkeypatch.setattr(US, "_get_xlmr_urdu", lambda: {
         "tokenizer": FakeTokenizer(),
         "model": FakeModel(),
         "temperature": 1.0,
-        "labels": ["normal", "happy", "sad", "angry", "frustrated", "anxious"],
+        "labels": ["sad", "anxious", "frustrated", "angry", "happy", "normal"],
+        "native_labels": ["sad", "anxious", "frustrated", "angry", "happy", "normal"],
+        "label_map": {
+            "sad": "sad",
+            "anxious": "anxious",
+            "frustrated": "frustrated",
+            "angry": "angry",
+            "happy": "happy",
+            "normal": "normal",
+        },
         "torch": torch,
+        "source": {"origin": "test", "ref": "in-memory"},
     })
 
     result = US.analyze_urdu_sentiment("sukoon nahi")
-    assert result["selected_emotion"] != "normal", result
-    assert result["urdu_model_used"] == "xlm-roberta-urdu+rules"
+    expected = torch.softmax(logits, dim=-1)[0].numpy()
+    assert result["selected_emotion"] == "sad"
+    assert result["explainability"]["confidence_trace"]["rule_probs"] is None
+    assert np.allclose(
+        [result["emotion_probabilities"][label] for label in US._XLMR_URDU_LABELS],
+        expected,
+        atol=5e-5,
+    )
+    assert result["urdu_model_used"] == "xlm-roberta-urdu"
     assert abs(sum(result["emotion_probabilities"].values()) - 1.0) < 0.001
 
 
-def test_urdu_text_crisis_skips_xlmr(monkeypatch):
+def test_urdu_crisis_safety_check_does_not_replace_model_probabilities(monkeypatch):
+    from types import SimpleNamespace
     import modules.text.urdu_sentiment as US
+    import torch
 
-    def unexpected_model_load():
-        raise AssertionError("crisis override must skip Urdu XLM-R inference")
+    logits = torch.tensor([[0.0, 3.0, 0.0, 0.0, 0.0, 0.0]])
 
-    monkeypatch.setattr(US, "_get_xlmr_urdu", unexpected_model_load)
+    class FakeTokenizer:
+        def __call__(self, *args, **kwargs):
+            return {"input_ids": torch.tensor([[1]])}
+
+    class FakeModel:
+        def __call__(self, **kwargs):
+            return SimpleNamespace(logits=logits)
+
+    monkeypatch.setattr(US, "_get_xlmr_urdu", lambda: {
+        "tokenizer": FakeTokenizer(),
+        "model": FakeModel(),
+        "temperature": 1.0,
+        "labels": ["sad", "anxious", "frustrated", "angry", "happy", "normal"],
+        "native_labels": ["sad", "anxious", "frustrated", "angry", "happy", "normal"],
+        "label_map": {
+            "sad": "sad",
+            "anxious": "anxious",
+            "frustrated": "frustrated",
+            "angry": "angry",
+            "happy": "happy",
+            "normal": "normal",
+        },
+        "torch": torch,
+        "source": {"origin": "test", "ref": "in-memory"},
+    })
     result = US.analyze_urdu_sentiment("khudkushi")
     assert result["urgent"]
-    assert result["urdu_model_used"] == "urdu-lexicon-rules"
+    assert result["selected_emotion"] == "anxious"
+    assert result["urdu_model_used"] == "xlm-roberta-urdu"
 
 
 def test_non_english_prediction_falls_back_to_cached_english_or_acoustics(monkeypatch):

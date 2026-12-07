@@ -1,0 +1,28 @@
+\section{Project Summary}
+\label{sec:summary}
+
+MindCare delivers an offline-first, bilingual multimodal decision-support platform built to assist university counselling teams with intake triage and longitudinal student monitoring. By combining journal narratives, Urdu/English speech prosody and ASR, facial expression and FACS action units, CPU-based forehead rPPG pulse/HRV proxies, and passive typing/Stroop behavioral signals behind a safety-first fusion layer, the platform generates structured, printable Clinical Observation Reports while keeping sensitive telemetry on local institutional SQLite and NumPy stores. Throughout the stack, every model output is framed explicitly as a non-diagnostic behavioral indicator subject to qualified human review.
+
+\section{Key Technical Contributions}
+\label{sec:contributions}
+
+\begin{enumerate}
+    \item \textbf{Compatibility-Preserving OOP Architecture:} Abstract contracts (\texttt{BaseModalityAnalyzer}, \texttt{BaseRetriever}), centralized \texttt{ModelPaths}, and the injectable \texttt{TriageOrchestrator} facade separate HTTP routing from model inference while preserving legacy REST paths and callable entrypoints.
+    \item \textbf{Bilingual Crisis-First Safety Layer:} A six-stage multilingual \texttt{CrisisGuard} across English, Urdu script, and Roman Urdu pairs idiom blanking and negation guards with semantic prototype checks, achieving 100\% recall and 0\% false positives on the 150-item bilingual test suite and overriding all downstream fusion weights.
+    \item \textbf{Abstention- and Quality-Gated Multimodal Fusion:} Blur/exposure filters, audio voiced-speech/SNR gates, confidence abstention ($<0.40$), cross-modal congruence scoring, and 7-day weighted linear trajectory forecasting prevent silent fallback guesses on degraded inputs.
+    \item \textbf{Offline Cited Clinical Retrieval and Role-Scoped Portals:} Local \texttt{BAAI/bge-small-en-v1.5} and BM25 retrieval over WHO mhGAP, DSM-5, PHQ-9, GAD-7, and CBT references equips React~19 student, counsellor, and admin portals with traceable \texttt{[Source N]} guidance and HMAC Bearer access control.
+\end{enumerate}
+
+\section{Future Work}
+\label{sec:future-work}
+
+\begin{description}[leftmargin=1.3in,style=nextline]
+    \item[Short term] Complete held-out benchmarking of the normalized ONNX dual-ensemble vision backbone (\texttt{ConvNeXt-Tiny} / \texttt{ViT}) and expand the local Urdu audio corpus to include all six target labels so six-class audio validation passes without missing-class blocks.
+    \item[Medium term] Collect consented, paired multimodal student check-in corpora to empirically benchmark late-fusion congruence and stacker calibration against single-modality baselines; unify cross-store student identifiers across \texttt{accounts.db}, \texttt{mindcare\_care.sqlite3}, and \texttt{mindcare.db}; and profile full GPU inference VRAM and latency under concurrent load.
+    \item[Long term] Conduct institutional ethics-approved usability and calibration studies with university counsellors at FAST-NUCES to validate stepped-care thresholds, longitudinal early-warning flags, and regional Urdu/Roman-Urdu fairness prior to any clinical pilot deployment.
+\end{description}
+
+\section{Final Remarks}
+\label{sec:final-remarks}
+
+MindCare demonstrates how offline multimodal machine learning, deterministic signal processing, auditable safety guardrails, and role-scoped web engineering can be integrated into a coherent university triage support workflow. Preserving human-in-the-loop oversight, explicit consent, local data residency, and clear non-diagnostic boundaries remains essential as the platform transitions from software verification toward supervised institutional evaluation.

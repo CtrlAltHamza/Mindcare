@@ -1,0 +1,30 @@
+% Top-Level Use Case (tikz-uml, sized to \textwidth)
+\begin{figure}[htbp]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}
+  \begin{umlsystem}[fill=blue!3]{MindCare Platform}
+    \umlusecase[name=ucCheckin, x=4.5, y=0,    width=3.6cm]{Multimodal check-in\\(text, voice, video, rPPG)}
+    \umlusecase[name=ucChat,    x=4.5, y=-3.2, width=3.6cm]{Companion chat\\(RAG-grounded, cited)}
+    \umlusecase[name=ucBook,    x=4.5, y=-6.4, width=3.6cm]{Book / manage\\appointments}
+    \umlusecase[name=ucReport,  x=10.5, y=0,   width=3.8cm]{View Clinical Observation\\Report + stepped-care tier}
+    \umlusecase[name=ucTriage,  x=10.5, y=-3.2,width=3.8cm]{Triage queue + trajectory\\forecast + interventions}
+    \umlusecase[name=ucAdmin,   x=10.5, y=-6.4,width=3.8cm]{Institutional cohort\\analytics + audit}
+  \end{umlsystem}
+
+  \umlactor[x=-1.5, y=-1.6]{Student}
+  \umlactor[x=16.5, y=-1.6]{Counsellor}
+  \umlactor[x=16.5, y=-6.4]{Admin}
+
+  \umlassoc{Student}{ucCheckin}
+  \umlassoc{Student}{ucChat}
+  \umlassoc{Student}{ucBook}
+  \umlassoc{Counsellor}{ucReport}
+  \umlassoc{Counsellor}{ucTriage}
+  \umlassoc{Counsellor}{ucBook}
+  \umlassoc{Admin}{ucAdmin}
+  \umlextend{ucChat}{ucCheckin}
+\end{tikzpicture}}
+\caption{Top-level use case diagram.}
+\label{fig:usecase}
+\end{figure}

@@ -25,6 +25,7 @@ import logging
 import math
 import os
 import re
+import sys
 import threading
 import time
 import tempfile
@@ -52,7 +53,10 @@ MODEL_PATHS = ModelPaths()
 # 1. CORE
 # ══════════════════════════════════════════════════════════════════════════════
 UPLOAD_DIR = os.path.abspath(os.environ.get("MINDCARE_UPLOAD_DIR", "./uploads"))
-HF_CACHE_DIR = os.environ.get("MINDCARE_HF_CACHE", "./hf_cache")
+HF_CACHE_DIR = os.environ.get(
+    "MINDCARE_HF_CACHE",
+    os.path.join(os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface")), "hub"),
+)
 MP_MODEL_DIR = os.environ.get("MINDCARE_MP_MODEL_CACHE", os.fspath(MODEL_PATHS.root / "vision"))
 FUSION_DIR = os.path.abspath(os.environ.get("MINDCARE_FUSION_DIR", os.fspath(MODEL_PATHS.root / "fusion")))
 
@@ -449,6 +453,24 @@ def load_artifacts(model_dir: Optional[str] = None, force_reload: bool = False) 
     with _lock:
         if _STATE is not None and not force_reload:
             return _STATE
+        if model_dir is None:
+            from modules.text.urdu_sentiment import _get_xlmr_urdu
+
+            model = _get_xlmr_urdu()
+            if model is None:
+                raise RuntimeError("The six-class Urdu emotion checkpoint is unavailable.")
+            _STATE = {
+                "model": model["model"],
+                "word_index": {},
+                "max_len": 128,
+                "emotions": list(model["native_labels"]),
+                "disorders": [],
+                "trained_disorders": [],
+                "untrained_disorders": [],
+                "folder": model["source"]["ref"],
+                "meta": {"model_type": "six-class multilingual emotion model"},
+            }
+            return _STATE
         import joblib
         import keras
         import tensorflow as tf
@@ -481,8 +503,9 @@ def _unpack(pred):
 
 
 def warm_up() -> dict:
-    predict_pipeline("warm up check")
-    return load_artifacts()
+    state = load_artifacts()
+    predict_pipeline("main theek hun")
+    return state
 
 
 def _trace(text_input: str, clean: str, ids_row: np.ndarray, emo: np.ndarray, dis: np.ndarray, st: dict) -> Dict:
@@ -507,6 +530,8 @@ def _trace(text_input: str, clean: str, ids_row: np.ndarray, emo: np.ndarray, di
         "top_disorder": {"name": top, "probability": trained[top]} if top else None,
         "safety_notice": SAFETY_NOTICE if (safety_hit(clean) or safety_hit(text_input)) else None,
         "unk_ratio": round(unk_ratio, 3), "language_supported": supported,
+        "language": "en" if supported else "und",
+        "language_name": "English" if supported else "Unknown",
         "script_note": None if supported else
         "Most words are outside the English vocabulary (e.g. Urdu script) and were mapped to <UNK>; the English text "
         "model's emotion/pattern scores are NOT reliable for this input. Use the multimodal (acoustic + embedding) "
@@ -518,93 +543,65 @@ def predict_batch(texts: List[str]) -> List[Dict]:
     """Score a group of text entries with the saved model.
     Each result includes the existing emotion and behavioral-indicator fields.
     """
-    st = load_artifacts()
-    cleaned = []
-    for t in texts:
-        if not isinstance(t, str) or not t.strip():
-            raise ValueError("Every input must be a non-empty string.")
-        c = clean_text(t)
-        if not re.search(rf"[a-z0-9]|{re.escape(UNK)}", c):
-            raise ValueError("Input contains no usable words after cleaning.")
-        cleaned.append(c)
-    ids = encode_texts(cleaned, st["word_index"], st["max_len"]).astype("int32")
-    with _predict_lock:
-        emo, dis = _unpack(st["model"](ids, training=False))
-    emo, dis = np.asarray(emo), np.asarray(dis)
-    return [_trace(t, c, ids[i], emo[i], dis[i], st) for i, (t, c) in enumerate(zip(texts, cleaned))]
+    return [predict_pipeline(text) for text in texts]
 
 
 def predict_pipeline(text_input: str) -> Dict:
-    """Return one text entry's existing MindCare screening summary.
-    This keeps the same result shape as the batch prediction route.
-    """
-    return predict_batch([text_input])[0]
+    """Return a six-emotion summary from the trained multilingual checkpoint."""
+    if not isinstance(text_input, str) or not text_input.strip():
+        raise ValueError("Text must be a non-empty string.")
+
+    from modules.text.urdu_sentiment import _EXPECTED_TRAINED_LABELS, analyze_urdu_sentiment
+
+    result = analyze_urdu_sentiment(text_input)
+    probabilities = result.get("emotion_probabilities")
+    if not isinstance(probabilities, dict) or any(label not in probabilities for label in _EXPECTED_TRAINED_LABELS):
+        raise RuntimeError("The six-class Urdu emotion model returned an invalid probability distribution.")
+    ordered_probabilities = {
+        label: float(probabilities[label]) for label in _EXPECTED_TRAINED_LABELS
+    }
+    return {
+        **result,
+        "emotion_probabilities": ordered_probabilities,
+        "probabilities": ordered_probabilities,
+        "text_source": result["urdu_model_used"],
+    }
 
 
 def analyze_text(text: str) -> Dict:
-    """Return a normalized MindCare six-class emotion distribution for supported text."""
+    """Run the multilingual six-class emotion model even when language is ambiguous."""
     if not isinstance(text, str) or not text.strip():
         raise ValueError("Text must be a non-empty string.")
-    from modules.audio_emotion.semantic_fusion import SIX, text_emotion_six, to_six
-
-    if re.search(r"[\u0600-\u06FF]", text or ""):
-        probabilities, source = text_emotion_six(text)
-        if probabilities is not None:
-            return {
-                "probabilities": probabilities,
-                "emotion_probabilities": probabilities,
-                "text_source": source,
-            }
-
-    roman_urdu_words = {
-        "main", "mein", "mujhe", "mera", "meri", "mere", "hai", "hain", "nahi",
-        "nahin", "tum", "aap", "bachon", "bacha", "khilona", "khilone", "bohat",
-        "hun", "hoon", "tha", "thi", "ka", "ki", "ke",
-    }
-    words = re.findall(r"[a-z]+", text.lower())
-    if sum(word in roman_urdu_words for word in words) >= 2:
-        terms = {
-            "sad": {"udaas", "gham", "dukh", "mayoos", "tanha"},
-            "anxious": {"pareshan", "ghabra", "ghabrahat", "dar", "khauf", "fikr", "tension"},
-            "angry": {"ghussa", "gussa", "naraz", "chirchira"},
-            "happy": {"khush", "khushi", "mazay", "maza", "behtar"},
-            "surprise": {"hairan", "achanak"},
-        }
-        scores = {label: 0.0 for label in SIX}
-        for index, word in enumerate(words):
-            for label, vocabulary in terms.items():
-                if word in vocabulary or any(word.startswith(term) for term in vocabulary if len(term) >= 5):
-                    negated = any(
-                        token in {"nahi", "nahin", "mat"}
-                        for token in words[max(0, index - 2):index + 3]
-                        if token != word
-                    )
-                    scores["sad" if negated and label == "happy" else "neutral" if negated else label] += 1.0
-        if any(scores[label] for label in terms):
-            scores["neutral"] = 0.25
-        else:
-            scores["neutral"] = 1.0
-        total = sum(scores.values())
-        probabilities = {label: value / total for label, value in scores.items()}
-        return {
-            "probabilities": probabilities,
-            "emotion_probabilities": probabilities,
-            "text_source": "roman_urdu_lexicon",
-        }
-
-    trace = predict_pipeline(text)
-    probabilities = to_six(trace.get("emotion_probabilities"))
-    if probabilities is not None and trace.get("language_supported", True):
-        return {
-            **trace,
-            "probabilities": probabilities,
-            "emotion_probabilities": probabilities,
-            "text_source": "text_emotion_head",
-        }
-
-    raise ValueError(
-        "A reliable text-emotion model is unavailable for this language or input."
+    from modules.text.urdu_sentiment import (
+        _EXPECTED_TRAINED_LABELS,
+        analyze_urdu_sentiment,
     )
+
+    result = analyze_urdu_sentiment(text)
+    source_probabilities = result.get("emotion_probabilities")
+    if not isinstance(source_probabilities, dict) or any(
+        label not in source_probabilities for label in _EXPECTED_TRAINED_LABELS
+    ):
+        raise RuntimeError("The multilingual text emotion model returned an invalid six-class distribution.")
+    probabilities = {
+        label: float(source_probabilities[label])
+        for label in _EXPECTED_TRAINED_LABELS
+    }
+    if any(not np.isfinite(value) or value < 0.0 for value in probabilities.values()):
+        raise RuntimeError("The multilingual text emotion model returned invalid probabilities.")
+    if not any(value > 0.0 for value in probabilities.values()):
+        raise RuntimeError("The multilingual text emotion model returned no probability mass.")
+    if not result.get("multi_label"):
+        total = sum(probabilities.values())
+        if total <= 0.0:
+            raise RuntimeError("The multilingual text emotion model returned no probability mass.")
+        probabilities = {label: value / total for label, value in probabilities.items()}
+    return {
+        **result,
+        "probabilities": probabilities,
+        "emotion_probabilities": probabilities,
+        "text_source": result.get("urdu_model_used", "multilingual_text_emotion"),
+    }
 
 
 def analyze_text_safe(text: str) -> Optional[Dict]:
@@ -859,14 +856,26 @@ class EnsembleFaceDetector:
                 self.mpdet = _MPDetBackend(0.45)
             except Exception as exc:
                 self.errors["mp_det"] = str(exc)
-            for name, fn in (("haar_frontal", "haarcascade_frontalface_default.xml"),
-                             ("haar_alt2", "haarcascade_frontalface_alt2.xml"),
-                             ("haar_profile", "haarcascade_profileface.xml")):
-                c = cv2.CascadeClassifier(cv2.data.haarcascades + fn)
-                if not c.empty():
-                    self.cascades[name] = c
-                else:
-                    self.errors[name] = f"{fn} missing"
+            cascade_factory = getattr(cv2, "CascadeClassifier", None)
+            cascade_data = getattr(getattr(cv2, "data", None), "haarcascades", None)
+            if not callable(cascade_factory) or not cascade_data:
+                reason = "OpenCV Haar cascades unavailable: CascadeClassifier or cascade data is missing."
+                self.errors["haar"] = reason
+                logger.warning("%s", reason)
+            else:
+                cv2_error = getattr(cv2, "error", RuntimeError)
+                for name, fn in (("haar_frontal", "haarcascade_frontalface_default.xml"),
+                                 ("haar_alt2", "haarcascade_frontalface_alt2.xml"),
+                                 ("haar_profile", "haarcascade_profileface.xml")):
+                    try:
+                        c = cascade_factory(os.path.join(cascade_data, fn))
+                        if not c.empty():
+                            self.cascades[name] = c
+                        else:
+                            self.errors[name] = f"{fn} missing"
+                    except (AttributeError, OSError, cv2_error) as exc:
+                        self.errors[name] = f"{fn}: {exc}"
+                        logger.warning("Skipping OpenCV Haar cascade %s: %s", fn, exc)
             self._ready = True
             banner("VISION ENSEMBLE BACKENDS", face_mesh=self.mesh.kind if self.mesh else "unavailable",
                    mp_detector=self.mpdet.kind if self.mpdet else "unavailable",
@@ -1720,7 +1729,10 @@ TARGET_SR = 16000
 MAX_AUDIO_SEC = float(os.environ.get("MINDCARE_MAX_AUDIO_SEC", "1800"))
 MIN_AUDIO_SEC = float(os.environ.get("MINDCARE_MIN_AUDIO_SEC", "0.5"))
 PITCH_PYIN_MAX_SEC = float(os.environ.get("MINDCARE_PYIN_MAX_SEC", "90"))
-WHISPER_SIZE = os.environ.get("MINDCARE_WHISPER_MODEL", "small")      # Urdu: use small or larger
+WHISPER_SIZE = os.environ.get(
+    "MINDCARE_WHISPER_SIZE",
+    os.environ.get("MINDCARE_WHISPER_MODEL", "small"),
+)
 URDU_PROMPT = "یہ ایک اردو گفتگو ہے۔"
 N_MFCC = 20
 
@@ -1890,19 +1902,21 @@ class UrduSpeechEngine:
                 return
             self._tried = True
             errs, order = [], [os.environ.get("MINDCARE_ASR_BACKEND")] if os.environ.get("MINDCARE_ASR_BACKEND") else ["faster", "openai", "hf"]
-            try:
-                import torch
-                self.device = "cuda" if torch.cuda.is_available() else "cpu"
-            except Exception:
-                self.device = "cpu"
+            self.device = "cpu"
             for b in order:
                 try:
                     if b == "faster":
                         from faster_whisper import WhisperModel
                         loc = self._local(f"faster-whisper-{WHISPER_SIZE}", f"whisper-{WHISPER_SIZE}-ct2")
-                        self.model = WhisperModel(loc or WHISPER_SIZE, device=self.device,
-                                                  compute_type="float16" if self.device == "cuda" else "int8",
-                                                  download_root=HF_CACHE_DIR, local_files_only=bool(loc))
+                        self.model = WhisperModel(
+                            loc or WHISPER_SIZE,
+                            device="cpu",
+                            compute_type="int8",
+                            cpu_threads=2,
+                            num_workers=1,
+                            download_root=HF_CACHE_DIR,
+                            local_files_only=bool(loc),
+                        )
                     elif b == "openai":
                         import whisper
                         self.model = whisper.load_model(WHISPER_SIZE, device=self.device, download_root=HF_CACHE_DIR)
@@ -1983,10 +1997,18 @@ class UrduSpeechEngine:
                 "language": "ur", "backend": self.backend, "model": WHISPER_SIZE, "error": None}
 
 
-_asr = UrduSpeechEngine()
+_asr = None
+_asr_lock = threading.Lock()
 
 
-def get_asr() -> UrduSpeechEngine:
+def get_asr() -> Any:
+    global _asr
+    if _asr is None:
+        with _asr_lock:
+            if _asr is None:
+                from modules.audio_emotion.urdu_asr import get_urdu_asr
+
+                _asr = get_urdu_asr()
     return _asr
 
 
@@ -2013,8 +2035,16 @@ class TextEmbedder:
                 from sentence_transformers import SentenceTransformer
                 loc = os.fspath(MODEL_PATHS.text_embedder_dir)
                 off = is_nonempty_file(os.path.join(loc, "modules.json"))
-                self._model = SentenceTransformer(loc if off else EMBEDDER_ID_ENV, cache_folder=HF_CACHE_DIR,
-                                                  local_files_only=off) if not off else SentenceTransformer(loc)
+                self._model = (
+                    SentenceTransformer(loc, device="cpu")
+                    if off
+                    else SentenceTransformer(
+                        EMBEDDER_ID_ENV,
+                        cache_folder=HF_CACHE_DIR,
+                        local_files_only=off,
+                        device="cpu",
+                    )
+                )
                 _dim_method = getattr(self._model, "get_embedding_dimension", None) or \
                               self._model.get_sentence_embedding_dimension
                 if _dim_method() != TEXT_EMB_DIM:
@@ -2200,6 +2230,7 @@ class FusionRuntime:
         self._lock = threading.Lock()
         self._tried = False
         self.model = None
+        self.score_model = None
         self.meta: dict = {}
         self.reason: Optional[str] = "not loaded"
 
@@ -2211,7 +2242,30 @@ class FusionRuntime:
             self.model, self.meta = None, {}
             mp, wp = os.path.join(self.folder, "fusion_meta.json"), os.path.join(self.folder, "fusion_net.pt")
             if not (is_nonempty_file(mp) and is_nonempty_file(wp)):
-                self.reason = f"no trained fusion checkpoint in {self.folder} (run train.py)"
+                onnx_path = os.path.join(self.folder, "multimodal_fusion_gate.onnx")
+                if not is_nonempty_file(onnx_path):
+                    self.reason = f"no supported fusion checkpoint in {self.folder}"
+                    return
+                try:
+                    import onnxruntime as ort
+                    session = ort.InferenceSession(
+                        onnx_path,
+                        providers=["CPUExecutionProvider"],
+                    )
+                    expected_inputs = {"text_probs", "audio_probs", "vision_probs", "visual_mask"}
+                    actual_inputs = {item.name for item in session.get_inputs()}
+                    actual_outputs = {item.name for item in session.get_outputs()}
+                    if actual_inputs != expected_inputs or not {
+                        "fused_probs", "modality_weights", "cross_modal_congruence", "masked_affect"
+                    }.issubset(actual_outputs):
+                        raise ValueError(
+                            f"unexpected score-fusion ONNX schema: inputs={actual_inputs}, outputs={actual_outputs}"
+                        )
+                    self.score_model = session
+                    self.meta = {"backend": "onnx-score-gate", "label_order": list(FUSION_EMOTIONS)}
+                    self.reason = None
+                except Exception as exc:
+                    self.reason = f"failed to load score-fusion ONNX: {exc}"
                 return
             try:
                 import torch
@@ -2230,15 +2284,85 @@ class FusionRuntime:
 
     def status(self) -> dict:
         self.load()
-        return {"available": self.model is not None, "reason": self.reason,
-                "supervised": bool(self.meta.get("supervised_trained")), "samples": self.meta.get("num_samples"),
+        return {
+                "available": self.model is not None or self.score_model is not None,
+                "feature_available": self.model is not None,
+                "score_available": self.score_model is not None,
+                "backend": "pytorch" if self.model is not None else self.meta.get("backend"),
+                "reason": self.reason,
+                "supervised": (
+                    bool(self.meta["supervised_trained"])
+                    if "supervised_trained" in self.meta else None
+                ),
+                "samples": self.meta.get("num_samples"),
                 "labeled": self.meta.get("num_labeled_emotion"), "metrics": self.meta.get("metrics")}
+
+    def predict_probabilities(self, text_probs, acoustic_probs, vision_probs=None) -> dict:
+        self.load()
+        if self.score_model is None:
+            return {"available": False, "reason": "score-level fusion ONNX is not loaded"}
+
+        def normalized_probs(values, name: str, allow_missing: bool = False) -> np.ndarray:
+            if values is None:
+                if allow_missing:
+                    return np.full((1, len(FUSION_EMOTIONS)), 1.0 / len(FUSION_EMOTIONS), dtype=np.float32)
+                raise ValueError(f"{name} probabilities are required by the fusion gate.")
+            if isinstance(values, dict):
+                if set(values) != set(FUSION_EMOTIONS):
+                    raise ValueError(f"{name} probabilities must use labels {FUSION_EMOTIONS}.")
+                array = np.asarray([values[label] for label in FUSION_EMOTIONS], dtype=np.float64)
+            else:
+                array = np.asarray(values, dtype=np.float64).reshape(-1)
+            if array.shape != (len(FUSION_EMOTIONS),) or not np.all(np.isfinite(array)) or np.any(array < 0):
+                raise ValueError(f"{name} probabilities must be a finite nonnegative six-class vector.")
+            total = float(array.sum())
+            if total <= 0.0:
+                raise ValueError(f"{name} probabilities must have positive mass.")
+            return (array / total).astype(np.float32).reshape(1, -1)
+
+        feed = {
+            "text_probs": normalized_probs(text_probs, "text"),
+            "audio_probs": normalized_probs(acoustic_probs, "audio"),
+            "vision_probs": normalized_probs(vision_probs, "vision", allow_missing=True),
+            "visual_mask": np.asarray([0.0 if vision_probs is None else 1.0], dtype=np.float32),
+        }
+        with self._lock:
+            outputs = self.score_model.run(None, feed)
+        values = {output.name: value for output, value in zip(self.score_model.get_outputs(), outputs)}
+        fused = np.asarray(values["fused_probs"], dtype=np.float64).reshape(-1)
+        if fused.shape != (len(FUSION_EMOTIONS),) or not np.all(np.isfinite(fused)) or np.any(fused < 0):
+            raise ValueError("The score-fusion ONNX model returned invalid probabilities.")
+        total = float(fused.sum())
+        if total <= 0.0:
+            raise ValueError("The score-fusion ONNX model returned no probability mass.")
+        fused /= total
+        top = int(np.argmax(fused))
+        weights = np.asarray(values["modality_weights"], dtype=np.float64).reshape(-1)
+        return {
+            "available": True,
+            "backend": "onnx-score-gate",
+            "emotion": {
+                "label": FUSION_EMOTIONS[top],
+                "confidence": round(float(fused[top]), 4),
+                "probabilities": {label: float(fused[index]) for index, label in enumerate(FUSION_EMOTIONS)},
+            },
+            "modality_weights": {
+                label: round(float(weights[index]), 4)
+                for index, label in enumerate(("text", "acoustic", "vision"))
+            },
+            "cross_modal_congruence": float(np.asarray(values["cross_modal_congruence"]).reshape(-1)[0]),
+            "masked_affect": float(np.asarray(values["masked_affect"]).reshape(-1)[0]),
+        }
 
     def predict(self, vision: Optional[np.ndarray], acoustic: Optional[np.ndarray],
                 text_emb: Optional[np.ndarray]) -> dict:
         self.load()
         if self.model is None:
-            return {"available": False, "reason": self.reason}
+            reason = (
+                "score-level ONNX fusion requires six-class probabilities; use predict_probabilities"
+                if self.score_model is not None else self.reason
+            )
+            return {"available": False, "reason": reason}
         import torch
         note = []
         inputs = {"vision": vision, "acoustic": acoustic, "text": text_emb}
@@ -2340,15 +2464,15 @@ def build_multimodal_windows(records: Optional[Sequence[FaceRecord]], wave: Opti
 
 
 def _fusion_timeline(wins: List[dict]) -> List[dict]:
-    fr, out = get_fusion(), []
+    fusion_engine, out = get_orchestrator().fusion, []
     for w in wins[:200]:
         ac = w["acoustic"]
         row = {"t0": w["t0"], "t1": w["t1"], "text": w["text"][:140]}
         if ac is not None:
             row.update({"f0_mean_hz": round(float(ac[_AI["f0_mean"]]), 1), "rms_mean": round(float(ac[_AI["rms_mean"]]), 4),
                         "speech_rate_wps": round(float(ac[_AI["speech_rate_wps"]]), 2)})
-        if fr.status()["available"]:
-            f = fr.predict(w["vision"], w["acoustic"], w["text_emb"])
+        if fusion_engine.is_ready():
+            f = fusion_engine.predict(w["vision"], w["acoustic"], w["text_emb"])
             row["fusion"] = {"emotion": f.get("emotion"), "novelty_z": f.get("novelty_z"), "distress": f.get("distress")}
         out.append(row)
     return out
@@ -2568,10 +2692,10 @@ def analyze_video_multimodal(video_path: str, audio_path: Optional[str] = None, 
         }
 
     def run_vision_tool(video_path: str, probe: dict) -> dict:
-        return get_vision().analyze_video(video_path)
+        return get_orchestrator().vision.analyze_video(video_path)
 
     def run_audio_asr_tool(probe: dict, asr: bool, asset_id: Optional[str]) -> dict:
-        return analyze_audio_path(
+        return get_orchestrator().audio.predict(
             probe["audio_source_path"],
             asset_id=asset_id,
             asr=asr,
@@ -2583,13 +2707,13 @@ def analyze_video_multimodal(video_path: str, audio_path: Optional[str] = None, 
             from modules.text.urdu_sentiment import analyze_urdu_sentiment
 
             return analyze_urdu_sentiment(text)
-        result = analyze_text_safe(text)
+        result = get_orchestrator().text.analyze_safe(text)
         return result or {"status": "unavailable", "reason": "English text analysis model is unavailable"}
 
     def run_crisis_safety_tool(typed_text: str, transcript: str) -> dict:
-        from modules.safety.crisis import detect
-
-        return detect(typed_text, extra_texts=[transcript] if transcript else [])
+        return get_orchestrator().crisis.check(
+            typed_text, extra_texts=[transcript] if transcript else []
+        )
 
     agent = MultimodalTriageAgent(
         tools={
@@ -2651,7 +2775,7 @@ def analyze_video_multimodal(video_path: str, audio_path: Optional[str] = None, 
         banner("URDU TONE / PROSODY FEATURES PROCESSED (video audio track)", asset_id=asset_id or "-",
                f0_mean_hz=round(feats["f0_mean"], 1), transcript_chars=len(text))
     emb = get_embedder().encode([text])[0] if text else None
-    fus = get_fusion().predict(va.get("vision_vector"), a_vec, emb)
+    fus = get_orchestrator().fusion.predict(va.get("vision_vector"), a_vec, emb)
     duration = va.get("duration") or (smart_room_result or {}).get("duration_sec", 0.0)
     wins = build_multimodal_windows(
         va.get("primary_records"), wave, sr, tr_segments, duration, 5.0, 2.5
@@ -2718,3 +2842,135 @@ def status() -> dict:
         "asr": get_asr().status(), "fusion": get_fusion().status(),
         "text_embedder": get_embedder().current_id() if get_embedder()._tried else "not loaded",
     }
+
+
+try:
+    from backend.core.analyzers import (
+        AudioEmotionAnalyzer,
+        ClinicalRAGRetriever,
+        CrisisGuard,
+        MultimodalFusionEngine,
+        TextSentimentAnalyzer,
+        VisionEmotionAnalyzer,
+    )
+except ModuleNotFoundError:
+    from core.analyzers import (
+        AudioEmotionAnalyzer,
+        ClinicalRAGRetriever,
+        CrisisGuard,
+        MultimodalFusionEngine,
+        TextSentimentAnalyzer,
+        VisionEmotionAnalyzer,
+    )
+
+
+class TriageOrchestrator:
+    """Coordinates domain analyzers while leaving HTTP contracts in the API layer."""
+
+    def __init__(
+        self,
+        vision=None,
+        audio=None,
+        text=None,
+        crisis=None,
+        fusion=None,
+        clinical_rag=None,
+    ):
+        inference_module = sys.modules[__name__]
+        self.vision = vision or VisionEmotionAnalyzer(inference_module=inference_module)
+        self.audio = audio or AudioEmotionAnalyzer(inference_module=inference_module)
+        self.text = text or TextSentimentAnalyzer(inference_module=inference_module)
+        self.crisis = crisis or CrisisGuard(inference_module=inference_module)
+        self.fusion = fusion or MultimodalFusionEngine(inference_module=inference_module)
+        self._clinical_rag = clinical_rag
+        self._clinical_rag_type = ClinicalRAGRetriever
+        self._late_fusion = None
+
+    def analyze_image(self, path: str, **kwargs):
+        return self.vision.analyze_image(path, **kwargs)
+
+    def analyze_audio(self, path: str, **kwargs) -> dict:
+        return self.audio.predict(path, **kwargs)
+
+    def analyze_video(self, video_path: str, **kwargs) -> dict:
+        return analyze_video_multimodal(video_path, **kwargs)
+
+    def analyze_text(self, text: str, predict_fn: Optional[Callable] = None) -> dict:
+        if predict_fn is not None:
+            return predict_fn(text)
+        return self.text.predict(text)
+
+    def analyze_text_safe(self, text: str) -> Optional[dict]:
+        return self.text.analyze_safe(text)
+
+    def predict_text_batch(
+        self, texts: List[str], predict_fn: Optional[Callable] = None
+    ) -> List[Dict]:
+        if predict_fn is not None:
+            return predict_fn(texts)
+        return self.text.predict_batch(texts)
+
+    def analyze_stream_frame(self, session, frame) -> dict:
+        return self.vision.analyze_stream_frame(session, frame)
+
+    def check_crisis(self, text: str, extra_texts: Optional[List[str]] = None) -> dict:
+        return self.crisis.check(text, extra_texts=extra_texts)
+
+    def retrieve_clinical_guidance(self, query: str, top_k: int = 3) -> list:
+        if self._clinical_rag is None:
+            self._clinical_rag = self._clinical_rag_type()
+        return self._clinical_rag.retrieve(query, top_k=top_k)
+
+    def set_late_fusion(self, fusion_engine) -> None:
+        self._late_fusion = fusion_engine
+
+    def configure_late_fusion(
+        self,
+        stacker_path: Optional[str] = None,
+        abstain_threshold: Optional[float] = None,
+    ):
+        try:
+            from backend.modules.fusion.runtime import LateFusion
+        except ModuleNotFoundError:
+            from modules.fusion.runtime import LateFusion
+
+        resolved_path = stacker_path or os.environ.get(
+            "MINDCARE_STACKER_PATH", os.fspath(MODEL_PATHS.fusion_stacker)
+        )
+        threshold = (
+            abstain_threshold
+            if abstain_threshold is not None
+            else float(os.environ.get("MINDCARE_ABSTAIN_THRESHOLD", "0.40"))
+        )
+        self._late_fusion = LateFusion(resolved_path, threshold)
+        return self._late_fusion
+
+    def fuse_behavioral_signals(
+        self,
+        modalities: dict,
+        crisis: Optional[dict] = None,
+        visual_obs: Optional[dict] = None,
+        reliabilities: Optional[dict] = None,
+    ) -> dict:
+        if self._late_fusion is None:
+            self.configure_late_fusion()
+        return self._late_fusion.fuse(
+            modalities,
+            crisis=crisis,
+            visual_obs=visual_obs,
+            reliabilities=reliabilities,
+        )
+
+
+_orchestrator: Optional[TriageOrchestrator] = None
+_orchestrator_lock = threading.Lock()
+
+
+def get_orchestrator() -> TriageOrchestrator:
+    """Return the process-wide coordinator used by the API and legacy callers."""
+    global _orchestrator
+    if _orchestrator is None:
+        with _orchestrator_lock:
+            if _orchestrator is None:
+                _orchestrator = TriageOrchestrator()
+    return _orchestrator

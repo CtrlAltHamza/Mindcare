@@ -123,4 +123,7 @@ DIAGNOSTIC_DISCLAIMER = (
     "Speech emotion recognition has known accuracy limits across accents, languages, and recording conditions, "
     "and lower accuracy still when falling back to the handcrafted-feature heuristic. Do not use this output alone."
 )
-HF_CACHE_DIR = os.environ.get("MINDCARE_HF_CACHE", "./hf_cache")
+HF_CACHE_DIR = os.environ.get(
+    "MINDCARE_HF_CACHE",
+    os.path.join(os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface")), "hub"),
+)

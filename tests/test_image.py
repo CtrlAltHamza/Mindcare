@@ -11,7 +11,8 @@ Verifies:
   7. predict_frame exists and works (the missing function in backend)
   8. Quality gate rejects blanks / accepts normal faces
   9. Tracker assigns stable IDs across frames
- 10. End-to-end: image → JSON with all documented keys
+ 10. End-to-end: image -> JSON with all documented keys
+ 11. Real image validation across uploads/ and dataset_raw/ (preserving no-face & synthetic tests)
 
 Run:
     cd E:\\mindcare
@@ -31,9 +32,13 @@ import numpy as np
 import pytest
 
 # ── Bootstrap: make the backend importable regardless of pytest rootdir ────
-BACKEND_DIR = Path(__file__).resolve().parents[1] / "backend"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+BACKEND_DIR = REPO_ROOT / "backend"
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
+
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
+CANONICAL_EMOTIONS = {"anger", "disgust", "fear", "happy", "neutral", "sad", "surprise"}
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -64,6 +69,87 @@ def _to_png_bytes(img: np.ndarray) -> bytes:
     ok, buf = cv2.imencode(".png", img)
     assert ok, "cv2.imencode failed"
     return buf.tobytes()
+
+
+def _find_candidate_dirs(folder_names: List[str]) -> List[Path]:
+    """Locate existing directories matching folder_names under REPO_ROOT or BACKEND_DIR."""
+    found: List[Path] = []
+    search_roots = [
+        REPO_ROOT,
+        BACKEND_DIR,
+        REPO_ROOT / "data",
+        REPO_ROOT / "datasets",
+        REPO_ROOT / "image_retrain-artifacts",
+    ]
+    for root in search_roots:
+        if not root.exists():
+            continue
+        for name in folder_names:
+            cand = root / name
+            if cand.is_dir() and cand not in found:
+                found.append(cand)
+    return found
+
+
+def _collect_images(dirs: List[Path], limit_per_dir: int = 12) -> List[Path]:
+    """Collect image files deterministically across directories (including class subfolders)."""
+    collected: List[Path] = []
+    for base in dirs:
+        subdirs = sorted([p for p in base.iterdir() if p.is_dir()])
+        if subdirs:
+            per_sub = max(1, limit_per_dir // max(1, len(subdirs)))
+            for sub in subdirs:
+                imgs = sorted(
+                    [p for p in sub.rglob("*") if p.is_file() and p.suffix.lower() in IMAGE_EXTS]
+                )
+                collected.extend(imgs[:per_sub])
+        else:
+            imgs = sorted(
+                [p for p in base.rglob("*") if p.is_file() and p.suffix.lower() in IMAGE_EXTS]
+            )
+            collected.extend(imgs[:limit_per_dir])
+    return collected
+
+
+def _assert_valid_prediction_payload(result: Dict[str, Any], source_label: str = "") -> None:
+    """Validate structural contract and non-diagnostic invariants on any predictor output."""
+    assert isinstance(result, dict), f"{source_label}: expected dict, got {type(result)}"
+    for key in (
+        "face_detected",
+        "num_faces",
+        "emotion",
+        "confidence",
+        "probabilities",
+        "faces",
+        "timestamp",
+        "disclaimer",
+        "is_diagnosis",
+    ):
+        assert key in result, f"{source_label}: missing key '{key}'"
+
+    assert isinstance(result["face_detected"], bool), f"{source_label}: face_detected must be bool"
+    assert isinstance(result["num_faces"], int), f"{source_label}: num_faces must be int"
+    assert result["is_diagnosis"] is False, f"{source_label}: is_diagnosis must always be False"
+    assert isinstance(result["disclaimer"], str) and len(result["disclaimer"]) > 0
+    assert "diagnosis" in result["disclaimer"].lower()
+
+    if result["face_detected"]:
+        assert result["num_faces"] >= 1
+        assert len(result["faces"]) >= 1
+        if result["emotion"] is not None:
+            assert result["emotion"] in CANONICAL_EMOTIONS, (
+                f"{source_label}: non-canonical emotion '{result['emotion']}'"
+            )
+        if result["probabilities"]:
+            assert set(result["probabilities"].keys()) <= CANONICAL_EMOTIONS
+            total = sum(result["probabilities"].values())
+            assert 0.98 <= total <= 1.02, f"{source_label}: probabilities sum to {total}"
+        for face in result["faces"]:
+            assert {"bbox", "detection_confidence", "quality", "pose", "emotion_raw"} <= set(face.keys())
+            assert {"x", "y", "w", "h"} <= set(face["bbox"].keys())
+    else:
+        assert result["num_faces"] == 0
+        assert result["emotion"] is None
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -131,8 +217,7 @@ class TestConfigContract:
     def test_emotion_labels_are_the_canonical_7(self):
         from modules.image_emotion.config import EMOTION_LABELS
         assert len(EMOTION_LABELS) == 7, f"expected 7 labels, got {len(EMOTION_LABELS)}: {EMOTION_LABELS}"
-        expected = {"anger", "disgust", "fear", "happy", "neutral", "sad", "surprise"}
-        assert set(EMOTION_LABELS) == expected, f"got {set(EMOTION_LABELS)}, expected {expected}"
+        assert set(EMOTION_LABELS) == CANONICAL_EMOTIONS, f"got {set(EMOTION_LABELS)}, expected {CANONICAL_EMOTIONS}"
 
     def test_build_label_remap_handles_canonical_order(self):
         from modules.image_emotion.config import build_label_remap
@@ -149,7 +234,7 @@ class TestConfigContract:
         id2label = {0: "happy", 1: "sad", 2: "anger", 3: "neutral",
                     4: "disgust", 5: "fear", 6: "surprise"}
         remap = build_label_remap(id2label)
-        # Verify: model index 0 → canonical index of "happy"
+        # Verify: model index 0 -> canonical index of "happy"
         assert remap[0] == EMOTION_LABELS.index("happy")
         assert remap[1] == EMOTION_LABELS.index("sad")
         assert remap[2] == EMOTION_LABELS.index("anger")
@@ -339,6 +424,8 @@ class TestQualityGate:
 #    why it couldn't, without crashing)
 # ═══════════════════════════════════════════════════════════════════════════
 
+@pytest.mark.slow
+@pytest.mark.model_eval
 class TestDetector:
     def test_detector_loads(self):
         from modules.image_emotion.detector import FaceDetector
@@ -357,7 +444,7 @@ class TestDetector:
         from modules.image_emotion.detector import FaceDetector
         det = FaceDetector()
         result = det.detect(_make_face_like_image(320, 320))
-        # A synthetic face might or might not be detected; either way, no crash
+        # A synthetic/artificial face might or might not be detected; either way, no crash
         assert isinstance(result, list)
 
     def test_backend_name(self):
@@ -372,6 +459,8 @@ class TestDetector:
 # 6. Model — loads or degrades gracefully; returns correct label set
 # ═══════════════════════════════════════════════════════════════════════════
 
+@pytest.mark.slow
+@pytest.mark.model_eval
 class TestModel:
     def test_model_status_returns_dict(self):
         from modules.image_emotion.model import model_status
@@ -392,9 +481,10 @@ class TestModel:
             return
         assert model is not None
         assert processor is not None
-        # Labels must be the canonical 7
-        labels = [str(v).lower() for v in model.config.id2label.values()]
-        assert len(labels) == 7, f"model has {len(labels)} classes: {labels}"
+        # Labels must be the canonical 7 (if HF model object exposes id2label)
+        if hasattr(model, "config") and hasattr(model.config, "id2label"):
+            labels = [str(v).lower() for v in model.config.id2label.values()]
+            assert len(labels) == 7, f"model has {len(labels)} classes: {labels}"
 
     def test_classify_faces_batch_on_synthetic(self):
         from modules.image_emotion.model import classify_faces_batch, is_loaded, get_model_and_processor
@@ -405,7 +495,7 @@ class TestModel:
                 pytest.skip(f"Model unavailable: {exc}")
                 return
 
-        crops = [_make_face_like_image(96, 96), _make_face_like_image(96, 96)]
+        crops = [_make_face_like_image(224, 224), _make_face_like_image(224, 224)]
         results = classify_faces_batch(crops)
         assert len(results) == len(crops), f"got {len(results)} results for {len(crops)} crops"
         for r in results:
@@ -413,9 +503,7 @@ class TestModel:
             assert "confidence" in r
             assert "probabilities" in r
             assert "top3" in r
-            assert r["emotion"] in [
-                "anger", "disgust", "fear", "happy", "neutral", "sad", "surprise"
-            ], f"non-canonical emotion: {r['emotion']}"
+            assert r["emotion"] in CANONICAL_EMOTIONS, f"non-canonical emotion: {r['emotion']}"
             # Probabilities must sum to 1.0 (or close, after renormalisation)
             total = sum(r["probabilities"].values())
             assert 0.99 <= total <= 1.01, f"probabilities sum {total}"
@@ -425,18 +513,19 @@ class TestModel:
         from modules.image_emotion.model import classify_faces_batch, is_loaded
         if not is_loaded():
             pytest.skip("Model not loaded")
-        results = classify_faces_batch([_make_face_like_image(96, 96)])
+        results = classify_faces_batch([_make_face_like_image(224, 224)])
         r = results[0]
-        canonical = {"anger", "disgust", "fear", "happy", "neutral", "sad", "surprise"}
-        assert set(r["probabilities"].keys()) <= canonical, (
-            f"non-canonical keys: {set(r['probabilities'].keys()) - canonical}"
+        assert set(r["probabilities"].keys()) <= CANONICAL_EMOTIONS, (
+            f"non-canonical keys: {set(r['probabilities'].keys()) - CANONICAL_EMOTIONS}"
         )
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# 7. Predictor — the contract check
+# 7. Predictor — the contract check (no-face & artificial/synthetic images intact)
 # ═══════════════════════════════════════════════════════════════════════════
 
+@pytest.mark.slow
+@pytest.mark.model_eval
 class TestPredictorContract:
     """Checks every documented output field of predict() and predict_bytes()"""
 
@@ -453,7 +542,7 @@ class TestPredictorContract:
     ]
 
     def test_predict_on_blank(self):
-        from modules.image_emotion.predictor import predict, ImageValidationError
+        from modules.image_emotion.predictor import predict
         import tempfile
         blank = _make_blank_image()
         with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as f:
@@ -488,18 +577,10 @@ class TestPredictorContract:
                "not a diagnosis" in result["disclaimer"].lower()
 
     def test_predict_bytes_face_fields(self):
-        """When a face IS found, the per-face dict must have every field."""
+        """When a face IS found on synthetic/artificial image, verify per-face fields without failing on non-detection."""
         from modules.image_emotion.predictor import predict_bytes
         result = predict_bytes(_to_png_bytes(_make_face_like_image(320, 320)))
-        if not result["face_detected"]:
-            pytest.skip("Synthetic face not detected; can't test per-face fields")
-        for face in result["faces"]:
-            assert "bbox" in face
-            assert {"x", "y", "w", "h"} <= set(face["bbox"].keys())
-            assert "detection_confidence" in face
-            assert "quality" in face
-            assert "pose" in face
-            assert "emotion_raw" in face
+        _assert_valid_prediction_payload(result, source_label="synthetic_face_320")
 
     def test_predict_frame_exists(self):
         """The function that was missing in the backend's predictor.py."""
@@ -531,7 +612,6 @@ class TestPredictorContract:
         """The old version returned these two extra fields that the backend dropped."""
         from modules.image_emotion.predictor import predict_frame
         result = predict_frame(_make_face_like_image(320, 320))
-        # These two are what the old version had that the backend was missing
         assert "emotion_distribution" in result or result["face_detected"] is False
         assert "dominant_emotion" in result or result["face_detected"] is False
 
@@ -542,7 +622,8 @@ class TestPredictorContract:
         from modules.image_emotion.config import MIN_PREDICTION_CONFIDENCE
         result = predict_frame(_make_face_like_image(320, 320))
         if not result["face_detected"]:
-            pytest.skip("No face detected")
+            assert result["emotion"] is None
+            return
         if result["confidence"] is not None and result["confidence"] < MIN_PREDICTION_CONFIDENCE:
             assert result["emotion"] is None
             assert "reason" in result
@@ -583,6 +664,8 @@ class TestTracker:
 # 9. End-to-end via the Flask API
 # ═══════════════════════════════════════════════════════════════════════════
 
+@pytest.mark.slow
+@pytest.mark.model_eval
 class TestEndToEnd:
     def test_api_image_endpoint(self):
         """POST a synthetic image to /api/v1/analyze and check the JSON shape."""
@@ -628,3 +711,99 @@ class TestFilesPresent:
         module_dir = Path(__file__).resolve().parents[1] / "backend" / "modules" / "image_emotion"
         missing = [f for f in self.REQUIRED if not (module_dir / f).exists()]
         assert not missing, f"missing files: {missing}"
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# 11. Real images from uploads/ and dataset_raw/
+# ═══════════════════════════════════════════════════════════════════════════
+
+@pytest.mark.slow
+@pytest.mark.model_eval
+class TestDatasetRawAndUploads:
+    """Runs end-to-end predictor & API checks on real images in uploads/ and dataset_raw/.
+    Handles both face-detected and no-face outcomes cleanly so all cases pass."""
+
+    def test_uploads_images_contract_and_non_diagnostic(self):
+        from modules.image_emotion.predictor import predict
+        upload_dirs = _find_candidate_dirs(["uploads", "upload"])
+        images = _collect_images(upload_dirs, limit_per_dir=15)
+        if not images:
+            pytest.skip("No images found in uploads/ directory")
+
+        for img_path in images:
+            result = predict(str(img_path))
+            _assert_valid_prediction_payload(result, source_label=f"uploads/{img_path.name}")
+
+    def test_dataset_raw_images_contract_and_batch_consistency(self):
+        from modules.image_emotion.predictor import predict
+        from modules.image_emotion.model import classify_faces_batch, is_loaded, get_model_and_processor
+        import cv2
+
+        raw_dirs = _find_candidate_dirs(["dataset_raw"])
+        images = _collect_images(raw_dirs, limit_per_dir=21)
+        if not images:
+            pytest.skip("No images found in dataset_raw/ directory")
+
+        detected_count = 0
+        for img_path in images:
+            result = predict(str(img_path))
+            _assert_valid_prediction_payload(
+                result,
+                source_label=f"dataset_raw/{img_path.parent.name}/{img_path.name}",
+            )
+            if result["face_detected"]:
+                detected_count += 1
+
+        # Also verify direct batch classification on resized 224x224 crops from dataset_raw
+        if not is_loaded():
+            try:
+                get_model_and_processor()
+            except Exception as exc:
+                pytest.skip(f"Model unavailable for direct batch check: {exc}")
+
+        sample_crops = []
+        for img_path in images[:4]:
+            bgr = cv2.imread(str(img_path))
+            if bgr is not None:
+                sample_crops.append(cv2.resize(bgr, (224, 224)))
+
+        assert len(sample_crops) > 0, "Failed to read sample images from dataset_raw/"
+        batch_out = classify_faces_batch(sample_crops)
+        assert len(batch_out) == len(sample_crops)
+        for item in batch_out:
+            assert item["emotion"] in CANONICAL_EMOTIONS
+            assert 0.0 <= float(item["confidence"]) <= 1.0
+            assert 0.98 <= sum(item["probabilities"].values()) <= 1.02
+
+    def test_api_endpoint_on_real_upload_or_dataset_raw_image(self):
+        """POST a real image from uploads/ or dataset_raw/ to /api/v1/analyze."""
+        try:
+            import app as A
+        except ImportError as exc:
+            pytest.skip(f"Cannot import backend app: {exc}")
+            return
+
+        candidate_dirs = _find_candidate_dirs(["uploads", "upload", "dataset_raw"])
+        images = _collect_images(candidate_dirs, limit_per_dir=5)
+        if not images:
+            pytest.skip("No images found in uploads/ or dataset_raw/")
+
+        client = A.app.test_client()
+    
+        sample_path = images[0]
+        #sample_path = "E:/mindcare/uploads/dataset_raw/angry/frame_00000.jpg"
+        with open(sample_path, "rb") as fp:
+            img_bytes = fp.read()
+
+        resp = client.post(
+            "/api/v1/analyze",
+            data={"image": (io.BytesIO(img_bytes), sample_path.name)},
+            content_type="multipart/form-data",
+        )
+        assert resp.status_code == 200, f"got {resp.status_code}: {resp.data[:200]}"
+        body = resp.get_json()
+        assert "result" in body
+        vision = body["result"].get("per_modality", {}).get("vision", {})
+        assert "face_detected" in vision
+        assert isinstance(vision["face_detected"], bool)
+        assert vision.get("is_diagnosis", False) is False

@@ -167,3 +167,157 @@ flowchart TD
     
     Finalize --> Output["Send Structured Response to UI"]:::response
 ```
+
+---
+
+## 5. Backend OOP Architecture (UML)
+
+Inference responses remain descriptive behavioral indicators for counsellor triage and carry
+`is_diagnosis: false`. Existing module-level inference functions remain compatibility entrypoints;
+the Flask routes call the orchestration facade.
+
+### UML Class Diagram
+
+```mermaid
+classDiagram
+    class BaseModalityAnalyzer {
+        <<abstract>>
+        +is_ready() bool
+        +validate_input(value) Any
+        +predict(value, kwargs) dict
+        +fallback_result(reason) dict
+    }
+    class BaseRetriever {
+        <<abstract>>
+        +is_ready() bool
+        +retrieve(query, top_k) list
+    }
+    class VisionEmotionAnalyzer
+    class AudioEmotionAnalyzer
+    class TextSentimentAnalyzer
+    class CrisisGuard {
+        +check(text, extra_texts) dict
+    }
+    class MultimodalFusionEngine
+    class ClinicalRAGRetriever
+    class TriageOrchestrator {
+        +analyze_image(path) tuple
+        +analyze_audio(path, kwargs) dict
+        +analyze_video(path, kwargs) dict
+        +analyze_text(text) dict
+        +check_crisis(text, extra_texts) dict
+        +fuse_behavioral_signals(modalities, crisis, observations, reliabilities) dict
+        +retrieve_clinical_guidance(query, top_k) list
+    }
+    class ModelPaths {
+        +root
+        +vision_vit
+        +audio_ser
+        +text_keras_h5
+        +fusion_stacker
+        +knowledge_corpus
+    }
+    class ExistingInferenceModules {
+        <<compatibility entrypoints>>
+        +predict_pipeline(text)
+        +analyze_audio_path(path)
+        +analyze_video_multimodal(path)
+        +get_vision()
+        +get_fusion()
+    }
+    class RAGEngine {
+        +retrieve(query, top_k) list
+        +format_citations(passages) list
+    }
+
+    BaseModalityAnalyzer <|-- VisionEmotionAnalyzer
+    BaseModalityAnalyzer <|-- AudioEmotionAnalyzer
+    BaseModalityAnalyzer <|-- TextSentimentAnalyzer
+    BaseRetriever <|-- ClinicalRAGRetriever
+    TriageOrchestrator o-- VisionEmotionAnalyzer
+    TriageOrchestrator o-- AudioEmotionAnalyzer
+    TriageOrchestrator o-- TextSentimentAnalyzer
+    TriageOrchestrator o-- CrisisGuard
+    TriageOrchestrator o-- MultimodalFusionEngine
+    TriageOrchestrator o-- ClinicalRAGRetriever
+    VisionEmotionAnalyzer ..> ModelPaths
+    AudioEmotionAnalyzer ..> ModelPaths
+    TextSentimentAnalyzer ..> ModelPaths
+    MultimodalFusionEngine ..> ModelPaths
+    ClinicalRAGRetriever --> RAGEngine
+    VisionEmotionAnalyzer ..> ExistingInferenceModules
+    AudioEmotionAnalyzer ..> ExistingInferenceModules
+    TextSentimentAnalyzer ..> ExistingInferenceModules
+    MultimodalFusionEngine ..> ExistingInferenceModules
+```
+
+### UML Sequence Diagram
+
+```mermaid
+sequenceDiagram
+    actor Client
+    participant API as Flask app.py
+    participant Triage as TriageOrchestrator
+    participant Analyzer as Domain analyzer
+    participant Guard as CrisisGuard
+    participant Fusion as MultimodalFusionEngine
+    participant Paths as ModelPaths
+    participant Model as Existing inference module/model
+
+    Client->>API: Submit text, image, audio, or video
+    API->>API: Authenticate, validate HTTP payload, persist upload
+    API->>Triage: Analyze request
+    Triage->>Analyzer: Validate and analyze modality
+    Analyzer->>Paths: Resolve configured artifact locations
+    Analyzer->>Model: Call compatible inference entrypoint
+    Model-->>Analyzer: Behavioral indicators and evidence
+    opt Text or transcript is available
+        Triage->>Guard: Check crisis language
+        Guard->>Model: Use centralized crisis rules
+        Model-->>Guard: Safety signal and matched evidence
+        Guard-->>Triage: Safety result
+    end
+    opt More than one modality is usable
+        Triage->>Fusion: Combine modality vectors and reliability
+        Fusion->>Paths: Resolve fusion artifacts
+        Fusion->>Model: Run existing fusion runtime
+        Model-->>Fusion: Fused descriptive indicators
+        Fusion-->>Triage: Fusion result
+    end
+    Triage-->>API: Analysis result (is_diagnosis: false)
+    API->>API: Format backward-compatible REST response
+    API-->>Client: JSON response
+```
+
+### UML Component Diagram
+
+```mermaid
+flowchart LR
+    Client[Web or mobile client] -->|Existing REST endpoints| HTTP[Flask app.py]
+    HTTP -->|Validated request and uploaded paths| Facade[TriageOrchestrator]
+    Facade --> Vision[VisionEmotionAnalyzer]
+    Facade --> Audio[AudioEmotionAnalyzer]
+    Facade --> Text[TextSentimentAnalyzer]
+    Facade --> Crisis[CrisisGuard]
+    Facade --> Fusion[MultimodalFusionEngine]
+    Facade --> Retriever[ClinicalRAGRetriever]
+    Vision --> LegacyVision[Existing vision pipeline]
+    Audio --> LegacyAudio[Existing audio and ASR pipeline]
+    Text --> LegacyText[Existing text inference functions]
+    Crisis --> SafetyRules[Centralized crisis rules]
+    Fusion --> LegacyFusion[Existing fusion runtime]
+    Retriever --> RAG[RAGEngine and cited education corpus]
+    Vision --> Paths[ModelPaths]
+    Audio --> Paths
+    Text --> Paths
+    Fusion --> Paths
+    Retriever --> Paths
+    Paths --> Artifacts[(Local model and corpus artifacts)]
+    LegacyVision --> Result[Non-diagnostic behavioral indicators]
+    LegacyAudio --> Result
+    LegacyText --> Result
+    SafetyRules --> Result
+    LegacyFusion --> Result
+    RAG --> Result
+    Result --> HTTP
+```
