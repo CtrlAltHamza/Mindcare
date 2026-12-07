@@ -123,3 +123,31 @@ __pycache__/
 *.pyc
 
 !.gitattributes
+
+
+# Binaries, tunnel tools, and large CSVs
+cloudflared.exe
+*.exe
+full_processed.csv
+
+# Generated evaluation plots, reports, and screenshots
+evaluation_plots/
+report_artifacts/
+exercisesStudent.png
+patientReport.png
+patientScreening.png
+
+# LaTeX / thesis build artifacts (keep .tex, .bib, .cls, .sty)
+*.aux
+*.bbl
+*.bcf
+*.blg
+*.fdb_latexmk
+*.fls
+*.lof
+*.log
+*.lot
+*.out
+*.run.xml
+*.synctex.gz
+*.toc
