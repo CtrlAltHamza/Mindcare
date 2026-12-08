@@ -2,6 +2,17 @@ import React, { useState } from 'react';
 import { KeyRound, Lock, ShieldCheck, Stethoscope, UserCheck } from 'lucide-react';
 import type { AuthSession, UserProfile } from '../types/mindcare';
 
+async function readApiResponse(response: Response): Promise<Record<string, any>> {
+  const body = await response.text();
+  try {
+    return body ? JSON.parse(body) : {};
+  } catch {
+    throw new Error(
+      'MindCare could not read a response from its backend. The service may be asleep or restarting; please try again when it is available.',
+    );
+  }
+}
+
 interface RoleGateProps {
   initialMode?: 'landing' | 'counsellor_login';
   redirectNotice?: string | null;
@@ -33,7 +44,7 @@ export function RoleGate({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: studentName, email: studentEmail, password: studentPassword }),
       });
-      const result = await response.json();
+      const result = await readApiResponse(response);
       if (!response.ok) throw new Error(result.error || 'Could not verify student account.');
       const profile = result.patient as UserProfile;
       onStudentAuthenticated({
@@ -271,7 +282,7 @@ export function CounsellorLogin({ notice, embedded = false, onBack, onAuthentica
         headers: { 'Content-Type': 'application/json' },
         body: bodyPayload,
       });
-      const data = await response.json().catch(() => ({}));
+      const data = await readApiResponse(response);
       if (!response.ok) {
         setErrorMsg(data.error || 'Authentication failed. Check your staff email and passcode.');
         return;
