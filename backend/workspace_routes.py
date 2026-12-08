@@ -717,6 +717,71 @@ def student_enroll():
         return jsonify({"token": token, "access_token": token, "role": "patient", "patient": profile}), 201
 
 
+@workspace_bp.route("/api/v1/auth/student-register", methods=["POST", "OPTIONS"])
+def student_register():
+    """Create a student account through the public self-registration form."""
+    if request.method == "OPTIONS":
+        return _preflight_204()
+    import re
+
+    body = request.get_json(silent=True) or {}
+    name = " ".join(str(body.get("name") or "").split())
+    email = str(body.get("email") or "").strip().lower()
+    password = body.get("password")
+    if not name or len(name) > 120:
+        return _json_err("Please enter your name (up to 120 characters).", 400)
+    if not re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]+$", email):
+        return _json_err("Please enter a valid email address.", 400)
+    if not isinstance(password, str) or len(password) < 12:
+        return _json_err("Password must be at least 12 characters.", 400)
+
+    now_iso = _now_iso()
+    with portal_db.get_connection() as conn:
+        _ensure_workspace_tables(conn)
+        if conn.execute(
+            "SELECT 1 FROM workspace_users WHERE lower(email) = ?", (email,)
+        ).fetchone():
+            return _json_err("An account with this email already exists.", 409)
+
+        default_counsellor = _default_counsellor_row(conn)
+        max_ws = conn.execute(
+            "SELECT COALESCE(MAX(numeric_id), 0) FROM workspace_users"
+        ).fetchone()[0]
+        has_users_table = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'"
+        ).fetchone()
+        max_u = (
+            conn.execute("SELECT COALESCE(MAX(id), 0) FROM users").fetchone()[0]
+            if has_users_table else 0
+        )
+        next_num = max(int(max_ws or 0), int(max_u or 0), 6) + 1
+        uid = f"student-{uuid.uuid4().hex[:8]}"
+        conn.execute(
+            """
+            INSERT INTO workspace_users (
+                id, numeric_id, name, email, role, assigned_counsellor_id, password_hash, created_at
+            ) VALUES (?, ?, ?, ?, 'patient', ?, ?, ?)
+            """,
+            (
+                uid, next_num, name, email,
+                default_counsellor["id"] if default_counsellor else None,
+                _hash_password(password), now_iso,
+            ),
+        )
+        user_row = conn.execute(
+            "SELECT * FROM workspace_users WHERE id = ?", (uid,)
+        ).fetchone()
+        _ensure_portal_student_row(conn, user_row)
+        user_row = conn.execute(
+            "SELECT * FROM workspace_users WHERE id = ?", (uid,)
+        ).fetchone()
+        profile = _map_user(user_row)
+        token = _sign_token(
+            {"sub": uid, "role": "patient", "email": profile["email"] or "", "name": profile["name"]}
+        )
+        return jsonify({"token": token, "access_token": token, "role": "patient", "patient": profile}), 201
+
+
 @workspace_bp.route("/api/v1/auth/student-invite", methods=["POST"])
 @_require_counsellor_auth
 def student_invite():

@@ -17,7 +17,9 @@ export function RoleGate({
 }: RoleGateProps) {
   const [portalMode, setPortalMode] = useState<'landing' | 'counsellor_login'>(initialMode);
   const [studentEmail, setStudentEmail] = useState('');
+  const [studentName, setStudentName] = useState('');
   const [studentPassword, setStudentPassword] = useState('');
+  const [studentMode, setStudentMode] = useState<'login' | 'signup'>('login');
   const [studentError, setStudentError] = useState<string | null>(null);
   const [studentLoading, setStudentLoading] = useState(false);
 
@@ -26,10 +28,10 @@ export function RoleGate({
     setStudentLoading(true);
     setStudentError(null);
     try {
-      const response = await fetch('/api/v1/auth/student-login', {
+      const response = await fetch(`/api/v1/auth/${studentMode === 'signup' ? 'student-register' : 'student-login'}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: studentEmail, password: studentPassword }),
+        body: JSON.stringify({ name: studentName, email: studentEmail, password: studentPassword }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Could not verify student account.');
@@ -128,6 +130,18 @@ export function RoleGate({
               </div>
 
               <form onSubmit={submitStudentAuth} className="space-y-3 pt-2">
+                {studentMode === 'signup' && (
+                  <input
+                    aria-label="Full name"
+                    autoComplete="name"
+                    required
+                    type="text"
+                    value={studentName}
+                    onChange={(e) => setStudentName(e.target.value)}
+                    placeholder="Full name"
+                    className="w-full rounded-xl border border-[#243A31] bg-[#0B1410] px-3.5 py-2.5 text-sm text-[#F0F7F4]"
+                  />
+                )}
                 <input
                   aria-label="Student email"
                   autoComplete="email"
@@ -140,12 +154,13 @@ export function RoleGate({
                 />
                 <input
                   aria-label="Password"
-                  autoComplete="current-password"
+                  autoComplete={studentMode === 'signup' ? 'new-password' : 'current-password'}
                   required
+                  minLength={studentMode === 'signup' ? 12 : undefined}
                   type="password"
                   value={studentPassword}
                   onChange={(e) => setStudentPassword(e.target.value)}
-                  placeholder="Password"
+                  placeholder={studentMode === 'signup' ? 'Password (at least 12 characters)' : 'Password'}
                   className="w-full rounded-xl border border-[#243A31] bg-[#0B1410] px-3.5 py-2.5 text-sm text-[#F0F7F4]"
                 />
                 {studentError && <p role="alert" className="text-xs text-rose-300">{studentError}</p>}
@@ -154,7 +169,14 @@ export function RoleGate({
                   disabled={studentLoading}
                   className="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-sm font-semibold"
                 >
-                  {studentLoading ? 'Please wait…' : 'Sign in to your student account'}
+                  {studentLoading ? 'Please wait…' : studentMode === 'signup' ? 'Create student account' : 'Sign in to your student account'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setStudentMode(studentMode === 'login' ? 'signup' : 'login'); setStudentError(null); }}
+                  className="w-full text-xs text-emerald-300 hover:text-emerald-200 underline underline-offset-2"
+                >
+                  {studentMode === 'login' ? 'New student? Create an account' : 'Already have an account? Sign in'}
                 </button>
               </form>
             </div>
