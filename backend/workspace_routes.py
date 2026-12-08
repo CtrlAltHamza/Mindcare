@@ -205,6 +205,7 @@ def _authenticate_workspace_request():
         "/api/v1/auth/status",
         "/api/v1/auth/counsellor-login",
         "/api/v1/auth/student-enroll",
+        "/api/v1/auth/student-register",
         "/api/v1/auth/student-login",
     }:
         return None
