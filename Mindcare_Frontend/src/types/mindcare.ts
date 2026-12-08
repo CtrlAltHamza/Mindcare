@@ -1,6 +1,17 @@
 export type UserRole = 'patient' | 'counsellor';
 export type LanguagePref = 'en' | 'ur' | 'roman_ur';
 export type SteppedCarePriority = 'URGENT' | 'MODERATE_SUPPORT' | 'LOW_ROUTINE';
+export type MoodContextTag = 'Sleep' | 'Exams/Work' | 'Social' | 'Family' | 'Exercise';
+
+export interface MoodEntry {
+  id: string;
+  patientId: string;
+  mood: string;
+  intensity: number;
+  contextTags: MoodContextTag[];
+  note?: string | null;
+  createdAt: string;
+}
 
 export type MainSectionId = 'checkin' | 'report' | 'sanctuary' | 'support';
 export type CheckInSubTab = 'full' | 'narrative' | 'voice' | 'vision' | 'self_report';

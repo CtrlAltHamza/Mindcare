@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Lock, ShieldCheck, UserCheck } from 'lucide-react';
+import { KeyRound, Lock, ShieldCheck, Stethoscope, UserCheck } from 'lucide-react';
 import type { AuthSession, UserProfile } from '../types/mindcare';
 
 interface RoleGateProps {
@@ -16,10 +16,8 @@ export function RoleGate({
   onCounsellorAuthenticated,
 }: RoleGateProps) {
   const [portalMode, setPortalMode] = useState<'landing' | 'counsellor_login'>(initialMode);
-  const [studentMode, setStudentMode] = useState<'login' | 'enroll'>('login');
   const [studentEmail, setStudentEmail] = useState('');
   const [studentPassword, setStudentPassword] = useState('');
-  const [enrollmentKey, setEnrollmentKey] = useState('');
   const [studentError, setStudentError] = useState<string | null>(null);
   const [studentLoading, setStudentLoading] = useState(false);
 
@@ -27,22 +25,11 @@ export function RoleGate({
     event.preventDefault();
     setStudentLoading(true);
     setStudentError(null);
-    const body = studentMode === 'login'
-      ? { email: studentEmail, password: studentPassword }
-      : { email: studentEmail, password: studentPassword, enrollmentKey };
-    const expressAuthOrigin =
-      typeof window !== 'undefined' && window.location.port === '3000'
-        ? ''
-        : 'http://localhost:3000';
-    const endpoint =
-      studentMode === 'login'
-        ? `${expressAuthOrigin}/api/v1/auth/student-login`
-        : `${expressAuthOrigin}/api/v1/auth/student-enroll`;
     try {
-      const response = await fetch(endpoint, {
+      const response = await fetch('/api/v1/auth/student-login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ email: studentEmail, password: studentPassword }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Could not verify student account.');
@@ -92,6 +79,14 @@ export function RoleGate({
           <span className="hidden md:inline text-xs text-[#95ABA0] whitespace-nowrap">
             Offline Bilingual Screening &amp; University Counselling Sanctuary
           </span>
+          <button
+            type="button"
+            onClick={() => setPortalMode('counsellor_login')}
+            className="px-4 py-2 rounded-lg border border-[#243A31] bg-[#14221C] hover:bg-[#1A2D25] text-xs font-medium text-[#E6EFEA] flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+          >
+            <Lock className="w-3.5 h-3.5 text-emerald-400" />
+            Staff Login
+          </button>
         </div>
       </header>
 
@@ -115,7 +110,7 @@ export function RoleGate({
           </div>
         )}
 
-        <div className="grid max-w-2xl gap-6 items-stretch">
+        <div className="grid md:grid-cols-2 gap-6 items-stretch">
           {/* Portal 1: Student / Patient Check-In Portal */}
           <section className="rounded-2xl border border-[#22382F] bg-[#101B17]/92 backdrop-blur-md p-7 flex flex-col justify-between space-y-6">
             <div className="space-y-4">
@@ -133,17 +128,6 @@ export function RoleGate({
               </div>
 
               <form onSubmit={submitStudentAuth} className="space-y-3 pt-2">
-                {studentMode === 'enroll' && (
-                  <input
-                      aria-label="Enrollment key"
-                      required
-                      type="password"
-                      value={enrollmentKey}
-                      onChange={(e) => setEnrollmentKey(e.target.value)}
-                      placeholder="Single-use student invitation code"
-                      className="w-full rounded-xl border border-[#243A31] bg-[#0B1410] px-3.5 py-2.5 text-sm text-[#F0F7F4]"
-                    />
-                )}
                 <input
                   aria-label="Student email"
                   autoComplete="email"
@@ -156,13 +140,12 @@ export function RoleGate({
                 />
                 <input
                   aria-label="Password"
-                  autoComplete={studentMode === 'login' ? 'current-password' : 'new-password'}
+                  autoComplete="current-password"
                   required
-                  minLength={studentMode === 'enroll' ? 12 : undefined}
                   type="password"
                   value={studentPassword}
                   onChange={(e) => setStudentPassword(e.target.value)}
-                  placeholder={studentMode === 'enroll' ? 'Password (12+ characters)' : 'Password'}
+                  placeholder="Password"
                   className="w-full rounded-xl border border-[#243A31] bg-[#0B1410] px-3.5 py-2.5 text-sm text-[#F0F7F4]"
                 />
                 {studentError && <p role="alert" className="text-xs text-rose-300">{studentError}</p>}
@@ -171,22 +154,45 @@ export function RoleGate({
                   disabled={studentLoading}
                   className="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-sm font-semibold"
                 >
-                  {studentLoading ? 'Please wait…' : studentMode === 'login' ? 'Sign in to your account' : 'Create student account'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setStudentError(null);
-                    setStudentMode((mode) => mode === 'login' ? 'enroll' : 'login');
-                  }}
-                  className="w-full text-xs text-emerald-300 underline underline-offset-2"
-                >
-                  {studentMode === 'login' ? 'New student? Enroll with a key' : 'Already enrolled? Sign in'}
+                  {studentLoading ? 'Please wait…' : 'Sign in to your student account'}
                 </button>
               </form>
             </div>
           </section>
 
+          {/* Portal 2: Counsellor Clinical Portal (Staff Login) */}
+          <section className="rounded-2xl border border-[#243A31] bg-[#0D1713]/92 backdrop-blur-md p-7 flex flex-col justify-between space-y-6">
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-[#A5BBB0]">Portal 02 · Staff Protected</span>
+                <Stethoscope className="w-5 h-5 text-emerald-400 shrink-0" />
+              </div>
+              <div>
+                <h2 className="text-xl font-semibold text-[#F0F7F4]">
+                  Counsellor Clinical Portal (Staff Login)
+                </h2>
+                <p className="text-xs text-[#A5BBB0] mt-1.5 leading-relaxed">
+                  Authenticated access to Stepped-Care triage queues, full XAI multimodal diagnostics (FACS AUs, facial landmark map, mel-spectrogram, video filmstrip), DSM-5/PHQ-9 RAG assistant, and printable clinical sign-off.
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-[#22372E] bg-[#0B1410]/85 p-3.5 text-xs text-[#9DB1A6] space-y-1">
+                <p className="font-medium text-[#DCE8E2]">Role-Based Protection Active</p>
+                <p>
+                  Staff verification required before loading student triage records or clinical telemetry.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setPortalMode('counsellor_login')}
+              className="w-full py-3 px-4 rounded-xl border border-emerald-500/45 bg-[#14241D] hover:bg-emerald-950/70 text-[#F0F7F4] text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
+            >
+              <KeyRound className="w-4 h-4 text-emerald-400" />
+              <span>Proceed to Counsellor Login</span>
+            </button>
+          </section>
         </div>
       </main>
 

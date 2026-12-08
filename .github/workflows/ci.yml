@@ -8,6 +8,21 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.11" }
       - name: Install light test dependencies (no model weights needed)
-        run: pip install numpy scipy scikit-learn jiwer pytest librosa soundfile opencv-python-headless pillow flask flask-cors python-dotenv joblib
+        run: pip install numpy scipy scikit-learn jiwer pytest librosa soundfile opencv-python-headless pillow flask flask-cors python-dotenv joblib onnx onnxruntime
       - run: python -m compileall -q backend ml eval scripts
-      - run: pytest -q
+      - run: pytest -q -m "not slow and not model_eval"
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: Mindcare_Frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: Mindcare_Frontend/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: npm run lint

@@ -374,8 +374,8 @@ export function SessionWellnessSummary({
             <div className="rounded-lg border border-[#243A31] bg-[#0B1410] p-3">
               <p className="text-[10px] text-[#839A8F] uppercase font-semibold">Top Context Tag</p>
               <p className="text-sm font-semibold text-[#EDF5F0]">
-                {Object.entries(tagCounts).length > 0
-                  ? Object.entries(tagCounts).sort((a, b) => b[1] - a[1])[0][0]
+                {(Object.entries(tagCounts) as [MoodContextTag, number][]).length > 0
+                  ? (Object.entries(tagCounts) as [MoodContextTag, number][]).sort((a, b) => b[1] - a[1])[0][0]
                   : '—'}
               </p>
             </div>
