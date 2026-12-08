@@ -1,0 +1,122 @@
+{
+  "disclaimer": "Behavioral indicators only; these results are not diagnoses or clinical risk scores.",
+  "text": {
+    "status": "pass",
+    "split": "validation",
+    "sample_count": 56638,
+    "metrics": {
+      "accuracy": 0.757830431865532,
+      "macro_f1": 0.7330011696299441,
+      "ece_15": 0.03251037896842355
+    },
+    "temperature": 1.1293661502391996,
+    "temperature_scaled_metrics": {
+      "ece_15": 0.011288587711013464,
+      "accuracy": 0.757830431865532,
+      "macro_f1": 0.7330011696299441
+    },
+    "thresholds": {
+      "accuracy": 0.76,
+      "macro_f1": 0.72,
+      "ece": 0.12
+    },
+    "failed_checks": [],
+    "upgrade": {
+      "status": "saved",
+      "checkpoint": "E:\\mindcare\\MindCare_Retraining_Artifacts\\models\\text_disorder_bilstm_attention_audited.pt",
+      "best_epoch": 1,
+      "temperature": 0.702293642538731,
+      "validation_metrics": {
+        "accuracy": 0.7966029873936227,
+        "macro_f1": 0.7701903714344893,
+        "ece_15": 0.09294113911291843
+      },
+      "calibrated_validation_metrics": {
+        "accuracy": 0.7966029873936227,
+        "macro_f1": 0.7701903714344893,
+        "ece_15": 0.020245566045948737
+      },
+      "history": [
+        {
+          "train_loss": 0.26802939528107644,
+          "val_loss": 0.25668689567026937,
+          "val_macro_f1": 0.7701903714344893,
+          "val_accuracy": 0.7966029873936227
+        },
+        {
+          "train_loss": 0.24423736351251601,
+          "val_loss": 0.2561462328570945,
+          "val_macro_f1": 0.7600831153482741,
+          "val_accuracy": 0.7852148734065468
+        },
+        {
+          "train_loss": 0.2292057615351677,
+          "val_loss": 0.25057536426899646,
+          "val_macro_f1": 0.7625629164920438,
+          "val_accuracy": 0.7877573360641266
+        },
+        {
+          "train_loss": 0.21088148859739303,
+          "val_loss": 0.26669232899511613,
+          "val_macro_f1": 0.7646101342697714,
+          "val_accuracy": 0.7866096966700802
+        },
+        {
+          "train_loss": 0.19746130964517594,
+          "val_loss": 0.2616965232107893,
+          "val_macro_f1": 0.760002322551689,
+          "val_accuracy": 0.7856209611921325
+        },
+        {
+          "train_loss": 0.1859359779548645,
+          "val_loss": 0.2671250595327435,
+          "val_macro_f1": 0.765470692312602,
+          "val_accuracy": 0.7909530703767789
+        }
+      ]
+    },
+    "post_upgrade_metrics": {
+      "accuracy": 0.7966029873936227,
+      "macro_f1": 0.7701903714344893,
+      "ece_15": 0.020245566045948737
+    }
+  },
+  "audio": {
+    "status": "blocked",
+    "model_labels": [
+      "sad",
+      "anxious",
+      "angry",
+      "happy",
+      "neutral",
+      "surprise"
+    ],
+    "dataset_counts_by_folder": {
+      "angry": 500,
+      "boredom": 500,
+      "disgust": 500,
+      "fear": 500,
+      "happy": 500,
+      "neutral": 500,
+      "sad": 500
+    },
+    "test_manifest_labels": [
+      "angry",
+      "happy",
+      "neutral",
+      "sad"
+    ],
+    "missing_required_training_labels": [
+      "surprise"
+    ],
+    "validation_metrics": null,
+    "reason": "No held-out six-class validation split is available. The local Urdu corpus lacks one or more model labels, and its four-class manifest cannot measure anxious/fear versus surprise confusion. No checkpoint was overwritten."
+  },
+  "fusion": {
+    "status": "unverified",
+    "semantic_first_implementation_present": true,
+    "implementation": "backend/inference.py and backend/modules/fusion/runtime.py",
+    "paired_multimodal_test_runs": [],
+    "reason": "No paired multimodal test run is recorded, so cosine/JS congruence, masked-affect behavior, or a fusion-versus-single-modality improvement cannot be measured from current evidence."
+  }
+}

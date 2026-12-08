@@ -1,0 +1,49 @@
+erDiagram
+    USERS ||--o{ ASSIGNMENTS : "student or counsellor"
+    USERS ||--o{ CLINICAL_REPORTS : owns
+    USERS ||--o{ PATIENT_TELEMETRY : records
+    USERS ||--o{ APPOINTMENTS : participates
+    USERS ||--o{ INTERVENTIONS : tracks
+    USERS ||--o{ NOTIFICATIONS : receives
+    USERS ||--o{ PEER_POSTS : authors
+
+    PATIENTS ||--o{ SCREENING_RECORDS : completes
+    SCREENING_RECORDS ||--o| TRIAGE_QUEUE : flags
+    PATIENTS ||--o{ COUNSELOR_REVIEWS : reviewed
+    COUNSELORS ||--o{ COUNSELOR_REVIEWS : authors
+
+    USERS {
+        int id PK
+        string role
+        string email
+        int crisis_locked
+    }
+    CLINICAL_REPORTS {
+        int id PK
+        int student_id FK
+        string report_id
+        int risk_level
+        string report_json
+    }
+    PATIENT_TELEMETRY {
+        int id PK
+        int student_id FK
+        string source
+        float risk_score
+    }
+    PATIENTS {
+        string patient_id PK
+        bool screening_consent
+        bool storage_consent
+    }
+    SCREENING_RECORDS {
+        string screening_id PK
+        string patient_id FK
+        string instrument
+        int total
+    }
+    TRIAGE_QUEUE {
+        string screening_id PK
+        string patient_id FK
+        string status
+    }

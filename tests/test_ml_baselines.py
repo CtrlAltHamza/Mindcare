@@ -5,6 +5,9 @@ import os
 
 import numpy as np
 import soundfile as sf
+import pytest
+
+pytestmark = [pytest.mark.slow, pytest.mark.model_eval]
 
 from eval import harness, make_splits
 from ml.audio import asr_eval, baseline_ser

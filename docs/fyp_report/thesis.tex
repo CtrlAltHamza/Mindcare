@@ -1,0 +1,47 @@
+% thesis.tex — MindCare FAST-NUCES BS FYP report (main file)
+\documentclass{fast-nuces-bs}
+
+\university{FAST-NUCES, Islamabad Campus}
+\department{Department of Computer Science}
+\degree{Bachelor of Science in Software Engineering}
+\projecttitle{MindCare: Multimodal Behavioral, Affective and Temporal Analysis for Student Mental Health Triage}
+\authors{Muhammad Tauseef Ahmad \; \textbullet \; Ahyan Ali Khan \; \textbullet \; Hamza Khurram}
+\supervisor{Mr. Majid Hussain}
+\sessionyear{Fall 2026}
+
+\usepackage[utf8]{inputenc}
+\usepackage{hyperref}
+\hypersetup{hidelinks}
+
+\begin{document}
+
+\maketitlepage
+
+\tableofcontents
+\clearpage
+
+\chapter{Introduction}
+\input{sections/chapter1.tex}
+
+\chapter{Related Work}
+\input{sections/chapter2.tex}
+
+\chapter{System Architecture and Methods}
+\input{sections/chapter3.tex}
+
+\chapter{Evaluation and Results}
+\input{sections/chapter4.tex}
+
+\chapter{Conclusions and Future Work}
+\input{sections/conclusions.tex}
+
+\bibliographystyle{plain}
+\bibliography{bib}
+
+\clearpage
+\appendix
+\chapter{Deferred Diagram Specifications}
+\label{app:deferred}
+\input{sections/appendix_deferred.tex}
+
+\end{document}

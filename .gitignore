@@ -49,6 +49,7 @@ data/*.csv
 # =========================
 # Large Model Weights & Checkpoints (>100MB GitHub Limit)
 # =========================
+model_files/
 models/
 mp_models/
 *.safetensors
@@ -121,7 +122,35 @@ smart_room_sessions/
 __pycache__/
 *.pyc
 
-# Explicitly allow centralized release artifacts
-!model_files/
-!model_files/**
 !.gitattributes
+
+
+# Binaries, tunnel tools, and large CSVs
+cloudflared.exe
+*.exe
+full_processed.csv
+
+# Generated evaluation plots, reports, and screenshots
+evaluation_plots/
+report_artifacts/
+exercisesStudent.png
+patientReport.png
+patientScreening.png
+
+# LaTeX / thesis build artifacts (keep .tex, .bib, .cls, .sty)
+*.aux
+*.bbl
+*.bcf
+*.blg
+*.fdb_latexmk
+*.fls
+*.lof
+*.log
+*.lot
+*.out
+*.run.xml
+*.synctex.gz
+*.toc
+
+full_processed.csv
+cloudflared.exe

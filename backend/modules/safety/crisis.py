@@ -49,6 +49,9 @@ IDIOMS = [
     r"(?:phone|battery|laptop|car|engine) (?:is |was |has )?(?:dead|died)", r"battery died",
     r"ہنس ہنس کر مر", r"ہنسی سے مر", r"شرم سے مر", r"بھوک سے مر", r"گرمی سے مر", r"تھکن سے مر", r"ڈر کے مارے مر", r"مر مٹ",
     r"hans hans (?:ke|kar) mar", r"bhook se mar", r"garmi se mar", r"sharm se mar", r"thakan se mar",
+    # informational / awareness uses of the word (not a statement about the speaker)
+    r"خود\s*کشی\s+(?:کی\s+)?(?:روک\s*تھام|آگاہی|ہیلپ\s*لائن|کی\s+شرح)",
+    r"khud ?k[ua]sh(?:i|ee|y)\s+(?:ki|ka|ke)\s+(?:rok\s*tham|roktham|awareness|helpline|rate)",
 ]
 # statements that explicitly REJECT self-harm
 PROTECTIVE = [
@@ -56,6 +59,20 @@ PROTECTIVE = [
     r"i (?:do not|don't|dont) want to (?:kill|hurt|harm) myself", r"i (?:do not|don't|dont) want to die", r"not suicidal",
     r"مرنا نہیں چاہت", r"مر جانا نہیں چاہت", r"خودکشی نہیں کر", r"خودکشی کا (?:کوئی )?ارادہ نہیں", r"نہیں مرنا چاہت",
     r"marna nahi chah", r"khud ?kushi nahi", r"mar jana nahi chah",
+    # Explicit DENIALS of ideation. In Urdu / Roman Urdu the negation FOLLOWS the noun, so the look-behind NEG_GUARD cannot
+    # see it. Each pattern blanks only its own span: a genuine crisis phrase elsewhere in the same text still matches.
+    # (A generic "nahi within N words" window is deliberately NOT used: "nahi pata, main khudkushi karunga" must still fire.)
+    r"خود\s*کشی\s+کے\s+(?:کوئی\s+)?(?:خیال|خیالات|ارادے|ارادہ)\s+(?:مجھے\s+|میرے\s+(?:دل|ذہن)\s+میں\s+)?نہیں",
+    r"خود\s*کشی\s+(?:کا|کی)\s+(?:کوئی\s+)?(?:خیال|سوچ|ارادہ|خواہش)\s+(?:مجھے\s+)?نہیں",
+    r"خود\s*کشی\s+(?:کبھی\s+)?نہیں\s+کر",
+    r"مرنے\s+(?:کا|کی)\s+(?:کوئی\s+)?(?:ارادہ|خیال|خواہش|سوچ)\s+نہیں", r"مرنا\s+نہیں\s+ہے", r"مرنے\s+کا\s+(?:دل|من)\s+نہیں",
+    r"khud ?k[ua]sh(?:i|ee|y)\s+(?:nahi|nahin|nhi)\s+(?:kar|karn)\w*",
+    r"khud ?k[ua]sh(?:i|ee|y)\s+(?:ke|ka|ki)\s+(?:khayal|khayalat|soch|irad[ae]h?|iraada)\s+(?:mujhe\s+|mujhay\s+)?(?:nahi|nahin|nhi)",
+    r"mar(?:ne|\s*jane|\s*jaane)\s+(?:ka|ki)\s+(?:koi\s+)?(?:irad[ae]h?|iraada|khayal|soch|khwahish)\s+(?:nahi|nahin|nhi)",
+    r"mar(?:ne|\s*jane|\s*jaane)\s+(?:ka|ke)\s+(?:dil|mann)\s+(?:nahi|nahin|nhi)",
+    r"suicide\s+(?:ke|ka|ki)\s+(?:khayal|khayalat|thoughts?)\s+(?:mujhe\s+)?(?:nahi|nahin|nhi)",
+    r"i have no (?:suicidal )?(?:thoughts|intent|plans?) (?:of|about|to) (?:suicide|killing myself|harming myself|hurting myself|ending my life)",
+    r"i(?:'m| am) not (?:thinking|planning) (?:of|about|to) (?:suicide|killing myself|hurting myself|harming myself|ending my life)",
 ]
 
 # (pattern, severity, inherent_negation) — keep explicit rules small; indirect wording is handled semantically below.
@@ -92,6 +109,21 @@ PATTERNS: List[Tuple[re.Pattern, str, bool]] = [
     _P(r"\b(?:marna|mar jana)\s+chah(?:ta|ti|iye)\b|\bkash m(?:ain|ai|ein)?\s+mar\s+(?:jata|jati)\b|\bmar\s+jaun?\b", "medium"),
     _P(r"\b(?:jeena\s+nahi\s+chah(?:ta|ti)|zindagi\s+khatam\s+kar)\b", "medium", True),
     _P(r"\b(?:jaan\s+de\s+d(?:un|u|oon)|apni\s+jaan\s+le)\b", "high"),
+    # ── hardening: burdensomeness / hopelessness / spelling variants / transliterated English ─────────────────────────
+    # (heuristic phrases; they need native-speaker review like the rest of the Urdu / Roman Urdu rules)
+    _P(r"میں\s+(?:سب\s+(?:کے\s+لیے|پر|کے\s+اوپر)\s+|گھر\s+والوں\s+پر\s+)?بوجھ\s+ہوں", "medium"),
+    _P(r"جینے\s+کا\s+(?:کوئی\s+)?(?:فائدہ|مقصد|مطلب)\s+نہیں|جینے\s+کی\s+(?:کوئی\s+)?وجہ\s+نہیں", "medium", True),
+    _P(r"زندگی\s+سے\s+(?:تنگ\s+آ|بیزار|تھک\s+گ)", "medium"),
+    # Whisper forced into Urdu transcribes spoken English phonetically ("kill myself" -> "کل مائی سیلف")
+    _P(r"کل\s+مائی\s*سیلف|ہارم\s+مائی\s*سیلف|ہرٹ\s+مائی\s*سیلف|اینڈ\s+مائی\s+لائف|سوسائ[یی]?ڈ", "high"),
+    _P(r"وانٹ\s+ٹو\s+ڈائی|وانا\s+ڈائی", "medium"),
+    _P(r"\bkh?[ou]+d\s*-?\s*k[ua]sh(?:i|ee|ey|y)\b", "medium"),
+    _P(r"\b(?:sucide|suiside|suicde|soocide|sooicide)\b", "high"),
+    _P(r"\bjeene\s+ka\s+(?:koi\s+)?(?:faida|fayda|matlab|maqsad|maksad)\s+nahi\b", "medium", True),
+    _P(r"\bm(?:ain|ein|ai|ay)\s+(?:sab\s+(?:ke\s+liye|pe|par)\s+|ghar\s+walon\s+par\s+)?bojh\s+(?:hun|hoon|hu)\b", "medium"),
+    _P(r"\bzindagi\s+se\s+(?:thak|tang|bezaar|bezar|bizaar)\b", "medium"),
+    _P(r"\bmar\s*(?:jane|jaane|ne)\s+ka\s+(?:khayal|soch|mann)\b|\bmarne\s+ka\s+dil\b", "medium"),
+    _P(r"\b(?:tired|sick|done) (?:of|with) living\b", "medium"),
 ]
 NEG_GUARD = {"never", "not", "won't", "wont", "wouldn't", "wouldnt", "don't", "dont", "didn't", "no", "isn't", "cannot"}
 _THIRD = re.compile(r"\b(?:my|his|her|their) (?:friend|brother|sister|mother|father|mom|dad|son|daughter|husband|wife|cousin|classmate|roommate)\b"
@@ -234,10 +266,12 @@ def detect(text: str, extra_texts: List[str] | None = None) -> Dict:
     if third and not matches:
         matches.append({"phrase": "third-person concern", "severity": "medium"})
     if not matches and not third:
+        # Cap the semantic pass (one encoder call per chunk): a very long transcript must not stall a request. The explicit
+        # regex rules above already ran over the FULL text, so the cap cannot hide an explicit crisis phrase.
         similarities = [
             _semantic_similarity(chunk.strip())
             for clean in clean_texts
-            for chunk in re.split(r"[۔.!?\n]+", clean)
+            for chunk in re.split(r"[۔.!?\n]+", clean)[:64]
             if len(chunk.strip()) >= 8
             and not _SEMANTIC_NEUTRAL.search(chunk)
             and _semantic_negation_absent(chunk)
@@ -250,6 +284,8 @@ def detect(text: str, extra_texts: List[str] | None = None) -> Dict:
     sev = max((m["severity"] for m in matches), key=lambda s: _RANK[s], default=None)
     return {"hit": bool(matches), "severity": sev, "matches": matches, "negated_mentions": negated,
             "third_person": third and bool(matches), "language": _language(" ".join(normalized_texts)),
+            # A safety SIGNAL, never a diagnostic label: kept explicitly separate from emotion / disorder outputs.
+            "is_diagnosis": False, "signal_type": "safety_screening", "sources_screened": len(normalized_texts),
             "trace": {
                 "blanked_idioms": blanked_idioms,
                 "blanked_protective": blanked_protective,

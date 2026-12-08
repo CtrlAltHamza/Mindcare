@@ -30,7 +30,7 @@ from .config import HF_CACHE_DIR, TARGET_SAMPLE_RATE
 
 logger = logging.getLogger("mindcare.audio_emotion.urdu_asr")
 
-WHISPER_SIZE = os.environ.get("MINDCARE_WHISPER_SIZE", "medium")        # tiny/base/small/medium/large-v3
+WHISPER_SIZE = os.environ.get("MINDCARE_WHISPER_SIZE", "small")        # tiny/base/small/medium/large-v3
 URDU_PROMPT = "یہ ایک اردو گفتگو ہے۔"                                      # short prompt: biases to Urdu script, low risk
 LLM_GRAMMAR = os.environ.get("MINDCARE_URDU_GRAMMAR_LLM", "0") == "1"
 LLM_MODEL = os.environ.get("MINDCARE_URDU_GRAMMAR_MODEL", "claude-sonnet-4-6")
@@ -486,11 +486,7 @@ class UrduASR:
                 return
             self._tried = True
             errs = []
-            try:
-                import torch
-                self.device = "cuda" if torch.cuda.is_available() else "cpu"
-            except Exception:
-                self.device = "cpu"
+            self.device = "cpu"
             try:
                 from faster_whisper import WhisperModel
                 try:
@@ -503,12 +499,20 @@ class UrduASR:
                     is_nonempty_file(os.path.join(local, "config.json"))
                     and is_nonempty_file(os.path.join(local, "model.bin"))
                 )
-                self.model = WhisperModel(local if use_local else self.size, device=self.device,
-                                          compute_type="int8_float16" if self.device == "cuda" else "int8",
-                                          download_root=HF_CACHE_DIR, local_files_only=use_local,
-                                          cpu_threads=max(1, (os.cpu_count() or 4) - 1))
+                self.model = WhisperModel(
+                    local if use_local else self.size,
+                    device="cpu",
+                    compute_type="int8",
+                    download_root=HF_CACHE_DIR,
+                    local_files_only=use_local,
+                    cpu_threads=2,
+                    num_workers=1,
+                )
                 self.backend = "faster-whisper"
-                logger.info("Urdu ASR ready: faster-whisper-%s on %s", self.size, self.device)
+                logger.info(
+                    "URDU ASR ENGINE READY | backend=faster-whisper model=%s device=cpu",
+                    self.size,
+                )
                 return
             except ImportError:
                 errs.append("faster-whisper not installed (pip install faster-whisper)")
@@ -533,7 +537,16 @@ class UrduASR:
 
     def status(self) -> dict:
         return {"loaded": self.model is not None, "backend": self.backend, "size": self.size, "device": self.device,
-                "error": self.error, "llm_grammar": LLM_GRAMMAR}
+                "error": self.error, "llm_grammar": LLM_GRAMMAR, "initialized": self._tried,
+                "model": self.size,
+                "options": {
+                    "language": "ur",
+                    "task": "transcribe",
+                    "beam_size": 5,
+                    "best_of": 5,
+                    "temperature": [0.0, 0.2, 0.4],
+                    "condition_on_previous_text": False,
+                }}
 
     # ── language identification (used by language.py) ───────────────────────
     def detect_language(self, wave: np.ndarray) -> Optional[Dict[str, float]]:

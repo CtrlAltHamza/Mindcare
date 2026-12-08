@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { KeyRound, Lock, ShieldCheck, Stethoscope, UserCheck } from 'lucide-react';
+import { Lock, ShieldCheck, UserCheck } from 'lucide-react';
 import type { AuthSession, UserProfile } from '../types/mindcare';
 
 interface RoleGateProps {
@@ -92,14 +92,6 @@ export function RoleGate({
           <span className="hidden md:inline text-xs text-[#95ABA0] whitespace-nowrap">
             Offline Bilingual Screening &amp; University Counselling Sanctuary
           </span>
-          <button
-            type="button"
-            onClick={() => setPortalMode('counsellor_login')}
-            className="px-4 py-2 rounded-lg border border-[#243A31] bg-[#14221C] hover:bg-[#1A2D25] text-xs font-medium text-[#E6EFEA] flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
-          >
-            <Lock className="w-3.5 h-3.5 text-emerald-400" />
-            Staff Login
-          </button>
         </div>
       </header>
 
@@ -123,7 +115,7 @@ export function RoleGate({
           </div>
         )}
 
-        <div className="grid md:grid-cols-2 gap-6 items-stretch">
+        <div className="grid max-w-2xl gap-6 items-stretch">
           {/* Portal 1: Student / Patient Check-In Portal */}
           <section className="rounded-2xl border border-[#22382F] bg-[#101B17]/92 backdrop-blur-md p-7 flex flex-col justify-between space-y-6">
             <div className="space-y-4">
@@ -195,39 +187,6 @@ export function RoleGate({
             </div>
           </section>
 
-          {/* Portal 2: Counsellor Clinical Portal (Staff Login) */}
-          <section className="rounded-2xl border border-[#243A31] bg-[#0D1713]/92 backdrop-blur-md p-7 flex flex-col justify-between space-y-6">
-            <div className="space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-[#A5BBB0]">Portal 02 · Staff Protected</span>
-                <Stethoscope className="w-5 h-5 text-emerald-400 shrink-0" />
-              </div>
-              <div>
-                <h2 className="text-xl font-semibold text-[#F0F7F4]">
-                  Counsellor Clinical Portal (Staff Login)
-                </h2>
-                <p className="text-xs text-[#A5BBB0] mt-1.5 leading-relaxed">
-                  Authenticated access to Stepped-Care triage queues, full XAI multimodal diagnostics (FACS AUs, facial landmark map, mel-spectrogram, video filmstrip), DSM-5/PHQ-9 RAG assistant, and printable clinical sign-off.
-                </p>
-              </div>
-
-              <div className="rounded-xl border border-[#22372E] bg-[#0B1410]/85 p-3.5 text-xs text-[#9DB1A6] space-y-1">
-                <p className="font-medium text-[#DCE8E2]">Role-Based Protection Active</p>
-                <p>
-                  Staff verification required before loading student triage records or clinical telemetry.
-                </p>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setPortalMode('counsellor_login')}
-              className="w-full py-3 px-4 rounded-xl border border-emerald-500/45 bg-[#14241D] hover:bg-emerald-950/70 text-[#F0F7F4] text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
-            >
-              <KeyRound className="w-4 h-4 text-emerald-400" />
-              <span>Proceed to Counsellor Login</span>
-            </button>
-          </section>
         </div>
       </main>
 

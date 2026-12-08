@@ -18,6 +18,7 @@ interface MyAppointmentsViewProps {
   patient: UserProfile;
   counsellors: UserProfile[];
   assignedCounsellor: UserProfile | null;
+  authToken: string | null;
   chatMessages?: ChatMessage[];
   onRefreshWorkspace: () => Promise<void>;
   onOpenSanctuary?: () => void;
@@ -28,6 +29,7 @@ export function MyAppointmentsView({
   patient,
   counsellors,
   assignedCounsellor,
+  authToken,
   chatMessages = [],
   onRefreshWorkspace,
   onOpenSanctuary,
@@ -44,66 +46,37 @@ export function MyAppointmentsView({
   const [reason, setReason] = useState('');
   const [booking, setBooking] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [feedbackIsError, setFeedbackIsError] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
 
-  const studentQueryId = patient.numericId ?? patient.id;
+  const studentQueryId = patient.id;
 
   const loadPortalSupport = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const query = `user_id=${encodeURIComponent(String(studentQueryId))}`;
-      const res = await fetchFlask(`/api/v1/portal/bootstrap?${query}`, {}, {
-        fallbackOnNotFound: true,
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data.appointments)) {
-          setAppointments(data.appointments);
-        } else {
-          // Flask's base portal bootstrap has no appointments/counsellors; retry
-          // the same-origin Express route which owns the student workspace shape.
-          try {
-            const localRes = await fetch(`/api/v1/portal/bootstrap?${query}`);
-            if (localRes.ok) {
-              const localData = await localRes.json();
-              if (Array.isArray(localData.appointments)) setAppointments(localData.appointments);
-              if (Array.isArray(localData.counsellors) && localData.counsellors.length > 0) {
-                setBootstrapCounsellors(localData.counsellors);
-              }
-              if (localData.assignedCounsellor) {
-                setLinkedCounsellor(localData.assignedCounsellor);
-                setSelectedCounsellorId((prev) => prev || localData.assignedCounsellor.id);
-              }
-            }
-          } catch {
-            // Keep workspace-provided props as the fallback.
-          }
-        }
-        if (Array.isArray(data.counsellors) && data.counsellors.length > 0) {
-          setBootstrapCounsellors(data.counsellors);
-        }
-        if (data.assignedCounsellor) {
-          setLinkedCounsellor(data.assignedCounsellor);
-          setSelectedCounsellorId((prev) => prev || data.assignedCounsellor.id);
-        }
-        return;
+      const res = await fetchFlask(`/api/v1/portal/bootstrap?${query}`, {
+        headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
+      }, { fallbackOnNetworkError: false });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Could not load appointments (${res.status}).`);
+      setAppointments(Array.isArray(data.appointments) ? data.appointments : []);
+      if (Array.isArray(data.counsellors) && data.counsellors.length > 0) {
+        setBootstrapCounsellors(data.counsellors);
       }
-
-      // Secondary fallback to student appointments route
-      const fallbackRes = await fetchFlask(
-        `/api/v1/portal/appointments?student_id=${encodeURIComponent(String(studentQueryId))}`,
-        {},
-        { fallbackOnNotFound: true }
-      );
-      if (fallbackRes.ok) {
-        const fallbackData = await fallbackRes.json();
-        setAppointments(fallbackData.appointments || []);
+      if (data.assignedCounsellor) {
+        setLinkedCounsellor(data.assignedCounsellor);
+        setSelectedCounsellorId((prev) => prev || data.assignedCounsellor.id);
       }
+    } catch (error) {
+      setAppointments([]);
+      setLoadError(error instanceof Error ? error.message : 'Could not load appointments.');
     } finally {
       setLoading(false);
     }
-  }, [studentQueryId]);
+  }, [authToken, studentQueryId]);
 
   useEffect(() => {
     setBootstrapCounsellors(counsellors);
@@ -136,25 +109,30 @@ export function MyAppointmentsView({
     if (!activeCounsellor || !selectedSlot) return;
     setBooking(true);
     setFeedback(null);
+    setFeedbackIsError(false);
     try {
-      const res = await fetch('/api/appointments', {
+      const res = await fetchFlask('/api/appointments', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
         body: JSON.stringify({
           patientId: patient.id,
           counsellorId: activeCounsellor.id,
           slotIso: selectedSlot,
           reason: reason.trim() || 'Student self-scheduled wellness check-in',
         }),
-      });
-      const data = await res.json();
+      }, { fallbackOnNetworkError: false });
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Could not book session');
       setReason('');
       setFeedback(`Session confirmed with ${activeCounsellor.name}.`);
       await loadPortalSupport();
       await onRefreshWorkspace();
-    } catch (err: any) {
-      setFeedback(err.message || 'Unable to book slot right now.');
+    } catch (error) {
+      setFeedback(error instanceof Error ? error.message : 'Unable to book slot right now.');
+      setFeedbackIsError(true);
     } finally {
       setBooking(false);
     }
@@ -226,8 +204,12 @@ export function MyAppointmentsView({
       </section>
 
       {feedback && (
-        <div className="rounded-xl border border-emerald-700/60 bg-emerald-950/50 px-4 py-3 text-xs text-emerald-200 flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+        <div className={`rounded-xl border px-4 py-3 text-xs flex items-center gap-2 ${
+          feedbackIsError
+            ? 'border-rose-700/60 bg-rose-950/50 text-rose-200'
+            : 'border-emerald-700/60 bg-emerald-950/50 text-emerald-200'
+        }`}>
+          {!feedbackIsError && <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />}
           <span>{feedback}</span>
         </div>
       )}
@@ -314,6 +296,8 @@ export function MyAppointmentsView({
 
           {loading ? (
             <p className="text-xs text-[#95ABA0] py-6">Loading your appointments...</p>
+          ) : loadError ? (
+            <p role="alert" className="text-xs text-rose-200 py-6">{loadError}</p>
           ) : appointments.length === 0 ? (
             <p className="text-xs text-[#95ABA0] py-6 leading-relaxed">
               No appointments booked yet. Whenever you feel ready, pick a gentle time slot on the left.
@@ -383,6 +367,7 @@ export function MyAppointmentsView({
           <div className="border-t border-[#1F322A] p-4 sm:p-6 bg-[#0B1410]/45">
             <SupportChatView
               patient={patient}
+              authToken={authToken}
               counsellors={effectiveCounsellors}
               assignedCounsellor={linkedCounsellor}
               chatMessages={chatMessages}

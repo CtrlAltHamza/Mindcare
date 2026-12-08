@@ -1,0 +1,44 @@
+[
+  {
+    "id": "who-mhgap-screening",
+    "title": "WHO mhGAP: assessment and support",
+    "source": "World Health Organization, Mental Health Gap Action Programme",
+    "url": "https://www.who.int/publications/i/item/9789240084278",
+    "text": "Assessment should consider a person's concerns, functioning, context, safety, and preferences. Screening observations can guide a supportive conversation and referral; they do not establish a diagnosis. Use clear communication, respect privacy, and involve qualified care when needed."
+  },
+  {
+    "id": "who-depression-facts",
+    "title": "WHO: depression overview and care",
+    "source": "World Health Organization, Depression fact sheet",
+    "url": "https://www.who.int/news-room/fact-sheets/detail/depression",
+    "text": "Depression can affect mood, interest, energy, sleep, concentration, and daily functioning. Experiences vary between people and may have multiple contributing factors. A screening score is not a diagnosis; concerns or persistent difficulties can be discussed with a qualified health professional."
+  },
+  {
+    "id": "phq9-primary-care",
+    "title": "PHQ-9: brief depression symptom severity measure",
+    "source": "Kroenke, Spitzer, Williams (2001), Journal of General Internal Medicine",
+    "url": "https://doi.org/10.1046/j.1525-1497.2001.016009606.x",
+    "text": "The PHQ-9 is a self-report measure of depressive symptom frequency over a recent period. Its total is a screening and symptom-severity indicator, not a stand-alone diagnosis. Any endorsement of the self-harm item warrants timely, compassionate human follow-up and a direct safety conversation."
+  },
+  {
+    "id": "gad7-primary-care",
+    "title": "GAD-7: brief anxiety symptom measure",
+    "source": "Spitzer, Kroenke, Williams, Löwe (2006), Archives of Internal Medicine",
+    "url": "https://doi.org/10.1001/archinte.166.10.1092",
+    "text": "The GAD-7 is a short self-report measure of anxiety symptoms and can support further assessment. A score summarizes reported symptoms only; it cannot determine a disorder or replace clinical evaluation."
+  },
+  {
+    "id": "icd11-mental-disorders",
+    "title": "ICD-11: clinical descriptions and diagnostic requirements",
+    "source": "World Health Organization, ICD-11 for Mortality and Morbidity Statistics",
+    "url": "https://icd.who.int/browse/2024-01/mms/en",
+    "text": "ICD-11 clinical descriptions are intended for qualified health professionals using full clinical context. This service does not reproduce diagnostic criteria or assign diagnoses. It reports self-described screening patterns and links to educational guidance."
+  },
+  {
+    "id": "dsm5tr-overview",
+    "title": "DSM-5-TR: clinician classification manual overview",
+    "source": "American Psychiatric Association, DSM-5-TR",
+    "url": "https://www.psychiatry.org/psychiatrists/practice/dsm",
+    "text": "DSM-5-TR is a professional classification manual used by clinicians and researchers. Diagnostic assessment requires qualified clinical judgment and relevant history, duration, impairment, context, and alternative explanations. This screening tool neither reproduces nor applies DSM diagnostic criteria and does not assign diagnoses."
+  }
+]

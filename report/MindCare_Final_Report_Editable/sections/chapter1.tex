@@ -1,0 +1,98 @@
+\section{Background and Motivation}
+\label{sec:bg-motivation}
+
+University students frequently encounter sustained academic, financial, and transitional pressures during undergraduate and graduate study. Campus counselling centres must respond to these demands with finite clinical staffing, making structured triage and longitudinal monitoring necessary to identify individuals who require urgent human follow-up. In practice, conventional intake pipelines rely primarily on isolated self-report questionnaires such as the Patient Health Questionnaire (PHQ-9)~\cite{kroenke2001} or the Generalized Anxiety Disorder scale (GAD-7)~\cite{spitzer2006}. While standardized instruments provide validated baseline scores, a single form completed at intake captures only a static self-appraisal and omits paralinguistic, facial, physiological, and temporal behavioral shifts occurring between sessions.
+
+At the same time, many recent software prototypes in digital wellbeing depend on cloud-hosted large language models or proprietary affective APIs. Such dependencies introduce recurring institutional subscription expenses, network latency, and data-residency concerns when sensitive student reflections or webcam recordings leave campus servers. Furthermore, in Pakistani universities such as FAST-NUCES, students routinely express distress through bilingual code-switching across English, Urdu script, and Roman Urdu transliteration, which generic English-only sentiment tools often misclassify or ignore.
+
+MindCare addresses these constraints through an offline-first, bilingual multimodal decision-support platform designed specifically for university counselling triage~\cite{mindcare2026}. During a consented structured check-in, the platform captures journal narratives, voice audio, webcam video frames, passive keystroke cadence, an eight-trial Stroop cognitive-interference task, and a 10-second camera-based remote photoplethysmography (rPPG) pulse and heart-rate variability (HRV) proxy. Rather than issuing clinical diagnoses, MindCare fuses usable modality signals under strict safety-first rules into a printable Clinical Observation Report accompanied by a stepped-care triage tier (\texttt{LOW\_ROUTINE}, \texttt{MODERATE\_MONITOR}, \texttt{HIGH\_CLINICAL\_REFERRAL}, or \texttt{CRISIS\_IMMEDIATE}) and a 7-day longitudinal trajectory forecast.
+
+\section{Problem Statement}
+\label{sec:problem-statement}
+
+Campus counselling workflows face four recurring engineering and operational bottlenecks that limit timely triage and longitudinal care:
+
+\begin{enumerate}
+    \item \textbf{Single-channel intake without cross-modal corroboration.} Intake forms capture written responses in isolation, offering counsellors no structured comparison between what a student writes, vocal prosody during speech, and visible facial or postural cues—nor a mechanism to flag masked affect or low-confidence signals without forcing a prediction.
+    \item \textbf{Absence of bilingual crisis-first safety screening.} Student narratives in Pakistan frequently mix English, Urdu script, and Roman Urdu. Without explicit idiom blanking, negation guards, and multilingual semantic checks, automated screening systems risk either missing indirect self-harm cues or raising false alarms on harmless colloquialisms.
+    \item \textbf{Lack of objective longitudinal prioritization.} High student caseloads make it difficult for counsellors to detect gradual deterioration across multiple weeks unless sessions are organized into a severity-sorted queue with personal-baseline deltas and early-warning trajectory flags.
+    \item \textbf{Data-residency and cost barriers.} Sending student audio, video, or clinical histories to external cloud APIs creates privacy and compliance risks. An institutional platform must execute local ONNX, PyTorch, and NumPy retrieval workloads offline on modest commodity hardware (a single 6\,GB VRAM GPU or CPU fallback) while preserving auditable citations.
+\end{enumerate}
+
+\section{Aims and Objectives}
+\label{sec:objectives}
+
+The primary aim of this project is to design, implement, and verify an offline-first multimodal behavioral-indicator platform that organizes heterogeneous student check-in signals into an access-controlled counsellor triage workflow. The specific engineering objectives (O-1 through O-8) are:
+
+\begin{itemize}
+    \item \textbf{O-1 (Role-Scoped Web Workflow):} Deliver browser-based Student, Counsellor, and Administrator portals supporting consented multimodal check-ins, structured scales, appointment booking, and severity-prioritized caseload review.
+    \item \textbf{O-2 (Multimodal Feature Extraction):} Process journal text (English, Urdu, Roman Urdu), voice audio (Urdu/English SER and acoustic prosody), facial imagery and video (ViT/ConvNeXt expressions, FACS action units, head pose), CPU-based rPPG pulse/HRV proxies, and typing/Stroop behavioral context.
+    \item \textbf{O-3 (Availability- and Abstention-Aware Fusion):} Preserve individual modality outputs and quality gates, combining only verified signals via reliability-weighted late fusion with explicit abstention (\texttt{uncertain}) when fused confidence falls below 0.40.
+    \item \textbf{O-4 (Multilingual Crisis-First Guardrail):} Enforce a centralized six-stage crisis detector across English, Urdu script, and Roman Urdu that supersedes all statistical classifiers and surfaces Pakistani crisis helplines immediately upon detection.
+    \item \textbf{O-5 (Cited Offline Clinical Retrieval):} Index local reference material (PHQ-9, GAD-7, DSM-5, WHO mhGAP, and CBT behavioral activation guides) using compact offline embeddings and BM25 lexical scoring to return traceable \texttt{[Source N]} citations.
+    \item \textbf{O-6 (Role and Assignment Access Control):} Enforce HMAC-signed Bearer token validation and patient-to-counsellor assignment scoping across authenticated workspace routes.
+    \item \textbf{O-7 (Backward-Compatible OOP Orchestration):} Encapsulate modality analyzers behind abstract contracts and a \texttt{TriageOrchestrator} facade while retaining compatibility with legacy Flask routes and module-level inference entrypoints.
+    \item \textbf{O-8 (Strict Non-Diagnostic Framing):} Ensure every API payload, report view, and chat turn communicates explicit uncertainty and non-diagnostic limitations (\texttt{is\_diagnosis: false}).
+\end{itemize}
+
+\section{Scope and Limitations}
+\label{sec:scope}
+
+MindCare is scoped strictly as a triage and decision-support software platform for university counselling environments. Every output produced by the inference modules—whether emotional probability distributions, facial action unit indicators, vocal strain indices, or camera-derived rPPG heart-rate estimates—represents a \emph{descriptive behavioral or physiological proxy indicator} for interpretation by a trained counsellor. MindCare does not issue psychiatric diagnoses, prescribe medication or treatment, function as an autonomous medical device, or replace clinical judgment. Table~\ref{tab:scope} summarizes the explicit system boundaries.
+
+\begin{table}[htbp]
+\centering
+\caption{MindCare project scope and explicit system boundaries.}
+\label{tab:scope}
+\small
+\begin{tabularx}{\textwidth}{p{0.46\textwidth}p{0.48\textwidth}}
+\toprule
+\textbf{In Scope} & \textbf{Out of Scope} \\
+\midrule
+Consented multimodal check-ins (text, audio, image, video, typing cadence, Stroop, 10s webcam rPPG) and descriptive fusion. & Medical or psychiatric diagnosis, treatment prescription, or regulatory certification as a clinical device. \\
+Structured self-report scoring for PHQ-9, GAD-7, and PSS-10 with longitudinal telemetry logging. & Autonomous emergency dispatch or replacement of human counsellor intervention. \\
+English, Urdu script, and Roman Urdu crisis screening, negation handling, and bilingual companion chat. & Guaranteed generalization across all regional dialects, unrepresented demographics, or noisy clinical cohorts. \\
+Local offline execution via ONNX Runtime, PyTorch, SQLite (\texttt{accounts.db}, \texttt{mindcare\_care.sqlite3}, \texttt{mindcare.db}), and NumPy vector storage. & Real-time cross-database distributed transactions across the three separate SQLite persistence layers. \\
+Role-gated Student, Counsellor, and Admin web workflows with 7-day weighted linear trajectory forecasting. & Claims of prospective clinical efficacy prior to institutional ethics-approved pilot studies. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Development Methodology}
+\label{sec:methodology}
+
+Engineering followed an iterative, test-driven refinement cycle aligned with the existing repository architecture and automated verification harness:
+
+\begin{enumerate}
+    \item \textbf{Requirements and Modality Audit:} Inspected existing intake schemas, clinical reference guides, and dataset manifests to establish non-diagnostic contracts, quality gates, and safety-priority invariants.
+    \item \textbf{Modular Pipeline Implementation:} Constructed independent pipelines for text, Urdu/English speech, vision/FACS/rPPG, multilingual crisis detection, and offline RAG while preserving legacy callable entrypoints.
+    \item \textbf{OOP Facade Refactoring:} Introduced \texttt{BaseModalityAnalyzer}, \texttt{BaseRetriever}, domain adapter classes, \texttt{ModelPaths}, and the injectable \texttt{TriageOrchestrator} facade to isolate HTTP serialization from model inference.
+    \item \textbf{Portal and Workspace Integration:} Connected the React~19 frontend portals to Express workspace endpoints and Flask REST routes with signed Bearer authentication, consent checks, and local SQLite persistence.
+    \item \textbf{Automated Verification and Honest Auditing:} Validated system behavior through a 324-test fast \texttt{pytest} suite using synthetic audio/image/video fixtures, isolated Flask test-client latency profiling, and an explicit model-quality audit across stored evaluation splits.
+\end{enumerate}
+
+\section{Team Work Division}
+\label{sec:team}
+
+MindCare was developed collaboratively by a three-member BS team at FAST-NUCES Islamabad under the supervision of Mr.\ Majid Hussain. Table~\ref{tab:team-division} records the primary module responsibilities across the team.
+
+\begin{table}[htbp]
+\centering
+\caption{Project team members and primary engineering responsibilities.}
+\label{tab:team-division}
+\small
+\begin{tabularx}{\textwidth}{p{0.25\textwidth}p{0.14\textwidth}X}
+\toprule
+\textbf{Team Member} & \textbf{Roll No.} & \textbf{Primary Modules and Responsibilities} \\
+\midrule
+Muhammad Tauseef Ahmad & 21i-0882 & Research on affective computing baselines; design, training, and evaluation of text (SBERT + BiLSTM / XLM-R), Urdu speech emotion (Wav2Vec2 + prosody probe), vision/FACS/rPPG pipelines, and multimodal fusion/forecasting logic. \\
+Ahyan Ali Khan & 21i-0525 & Design and implementation of the offline clinical RAG pipeline (\texttt{BAAI/bge-small-en-v1.5} + BM25 vector store), clinical document ingestion and chunking, citation formatting, and database corpus curation. \\
+Hamza Khurram & 21i-0735 & End-to-end integration of Flask and Express APIs, React~19 portal interfaces (Student, Counsellor, Admin), role-based access control, automated \texttt{pytest} regression testing, and container/local deployment setup. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Report Organisation}
+\label{sec:org}
+
+The remainder of this report is structured as follows. Chapter~2 surveys related literature across clinical screening scales, facial and vocal affect analysis, bilingual NLP, remote photoplethysmography, multimodal fusion, and retrieval-augmented generation, followed by MindCare's use cases and functional/non-functional requirements. Chapter~3 details the three-tier architecture, UML structural and behavioral diagrams, modality fusion rules, SQLite data schemas, REST endpoints, and implemented user interfaces. Chapter~4 covers implementation details, artifact management, and core object-oriented abstractions. Chapter~5 reports regression testing, offline evaluation metrics, route-level benchmarks, representative end-to-end test cases, and system limitations. Chapter~6 summarizes technical contributions and outlines short-, medium-, and long-term future work. Appendices provide extended use-case specifications, an installation and user manual, and an index of editable diagram source files.

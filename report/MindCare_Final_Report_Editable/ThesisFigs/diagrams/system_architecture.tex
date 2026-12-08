@@ -1,0 +1,54 @@
+% System Architecture (top-level, TikZ, sized to \textwidth)
+\begin{figure}[htbp]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  node distance=1.6cm and 1.4cm,
+  tier/.style={rectangle, rounded corners, draw=teal!70, fill=teal!8,
+    inner sep=6pt, text width=4.6cm, align=center, font=\footnotesize\sffamily},
+  mod/.style={rectangle, rounded corners, draw=orange!70, fill=orange!6,
+    inner sep=5pt, text width=3.9cm, align=center, font=\scriptsize\sffamily},
+  arrow/.style={-{Stealth[length=3mm]}, thick, teal!60},
+  label/.style={font=\tiny\sffamily, text=gray}
+]
+  % Tiers
+  \node[tier] (frontend) {Presentation Tier\\Role-Based React Portals\\Student / Counsellor / Admin};
+  \node[tier, below=1.1cm of frontend] (express) {Express Workspace (localhost:3000)\\SQLite persistence + screening rows};
+  \node[tier, below=1.1cm of express] (flask) {Flask Inference API (port 5000)\\REST routes /api and /api/v1};
+  \node[tier, below=1.1cm of flask] (db) {Data Layer\\SQLite (accounts.db) + offline vector store};
+
+  % Modality modules beside Flask
+  \node[mod, right=0.9cm of flask] (text) {Text Module\\SBERT + BiLSTM self-attention};
+  \node[mod, below=0.35cm of text] (audio) {Audio / Urdu SER\\Wav2Vec2 + prosody probe};
+  \node[mod, below=0.35cm of audio] (vision) {Vision / FACS\\ViT + AU/Pose + CLAHE};
+  \node[mod, below=0.35cm of vision] (rppg) {rPPG / Physiology\\forehead green-channel BPM/HRV};
+  \node[mod, below=0.35cm of rppg] (behav) {Behavioural Context\\typing cadence + circadian + Stroop};
+
+  % Fusion
+  \node[tier, left=0.9cm of flask] (fusion) {Fusion Tier\\6-class label space, crisis override,\\stepped-care tiers + RAG correlates};
+
+  % Arrows: frontend <-> express <-> flask <-> db
+  \draw[arrow] (frontend) -- (express) node[midway, right, label] {HTTP/JSON};
+  \draw[arrow] (express) -- (flask) node[midway, right, label] {forward analyze};
+  \draw[arrow] (flask) -- (db) node[midway, right, label] {persist reports};
+  \draw[arrow] (express) -- (db) node[midway, left, label] {workspace CRUD};
+
+  % Flask -> modules
+  \foreach \m in {text,audio,vision,rppg,behav} {
+    \draw[arrow, draw=orange!50] (flask.east) -- (\m.west) node[midway, above, label] {inference};
+  }
+
+  % modules -> fusion
+  \foreach \m in {text,audio,vision,rppg,behav} {
+    \draw[arrow, draw=orange!50] (\m.south west) -- (fusion.south east) node[midway, below, label] {indicators};
+  }
+
+  \draw[arrow] (fusion) -- (flask) node[midway, above, label] {fused result};
+
+  \begin{scope}[on background layer]
+    \node[fit=(text)(audio)(vision)(rppg)(behav), inner sep=8pt, draw=orange!20, fill=orange!3, rounded corners, label={[label]above:Specialist inference modules}] {};
+  \end{scope}
+\end{tikzpicture}}
+\caption{Top-level system architecture.}
+\label{fig:sysarch}
+\end{figure}

@@ -43,10 +43,6 @@ export function CareAndMedications({
   const [trackSubTab, setTrackSubTab] = useState<TrackSubTab>(
     careFocus === 'gamer' ? 'gamer' : careFocus === 'breathing' ? 'anxiety' : 'student'
   );
-  const [medName, setMedName] = useState('');
-  const [medDosage, setMedDosage] = useState('');
-  const [medSchedule, setMedSchedule] = useState('');
-  const [medNotes, setMedNotes] = useState('');
   const [sideNoteByMed, setSideNoteByMed] = useState<Record<string, string>>({});
 
   const [selectedCounsellorId, setSelectedCounsellorId] = useState(
@@ -115,28 +111,6 @@ export function CareAndMedications({
     }, 1000);
     return () => window.clearInterval(id);
   }, [breathingOn]);
-
-  const handleAddMedication = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!medName.trim() || !medDosage.trim() || !medSchedule.trim()) return;
-    await fetch('/api/medications', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        patientId: patient.id,
-        name: medName,
-        dosage: medDosage,
-        schedule: medSchedule,
-        prescriberNotes: medNotes,
-      }),
-    });
-    setMedName('');
-    setMedDosage('');
-    setMedSchedule('');
-    setMedNotes('');
-    setStatusBanner('Medication schedule added and shared with your linked counsellor.');
-    await onRefreshWorkspace();
-  };
 
   const handleLogDose = async (medId: string, status: 'taken' | 'skipped') => {
     await fetch(`/api/medications/${medId}/log`, {
@@ -344,50 +318,6 @@ export function CareAndMedications({
             })}
           </div>
 
-          <form onSubmit={handleAddMedication} className="border-t border-[#1F322A] pt-4 space-y-2.5">
-            <p className="text-xs font-semibold text-[#C5D5CD]">Add Clinician-Prescribed Medication</p>
-            <div className="grid sm:grid-cols-3 gap-2">
-              <input
-                type="text"
-                required
-                value={medName}
-                onChange={(e) => setMedName(e.target.value)}
-                placeholder="Medication name"
-                className="rounded-lg border border-[#243A31] bg-[#0B1410] px-3 py-2 text-xs text-[#E6EFEA] placeholder:text-[#6B8276] focus:outline-none focus:border-emerald-500/60"
-              />
-              <input
-                type="text"
-                required
-                value={medDosage}
-                onChange={(e) => setMedDosage(e.target.value)}
-                placeholder="Dosage (e.g. 10 mg)"
-                className="rounded-lg border border-[#243A31] bg-[#0B1410] px-3 py-2 text-xs text-[#E6EFEA] placeholder:text-[#6B8276] focus:outline-none focus:border-emerald-500/60"
-              />
-              <input
-                type="text"
-                required
-                value={medSchedule}
-                onChange={(e) => setMedSchedule(e.target.value)}
-                placeholder="Schedule (e.g. 8:00 AM)"
-                className="rounded-lg border border-[#243A31] bg-[#0B1410] px-3 py-2 text-xs text-[#E6EFEA] placeholder:text-[#6B8276] focus:outline-none focus:border-emerald-500/60"
-              />
-            </div>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={medNotes}
-                onChange={(e) => setMedNotes(e.target.value)}
-                placeholder="Prescriber instructions / monitoring notes..."
-                className="flex-1 rounded-lg border border-[#243A31] bg-[#0B1410] px-3 py-2 text-xs text-[#E6EFEA] placeholder:text-[#6B8276] focus:outline-none focus:border-emerald-500/60"
-              />
-              <button
-                type="submit"
-                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors"
-              >
-                <Plus className="w-3.5 h-3.5" /> Add
-              </button>
-            </div>
-          </form>
         </div>
 
         {/* Therapy Plans + CBT & Breathing Sanctuary */}

@@ -204,3 +204,103 @@ Next Scientific & Architectural Upgrades
 3. External Clinical Validation & Repo Cleanup:
 	• Benchmark prosody indicators on Lanzhou MODMA speech and 7-day trajectory forecasting on Dartmouth StudentLife longitudinal data.
 	• Archive redundant legacy files (UserPortalPage.js, CounselorPortalPage.js, TrajectoryChart.js, TwitterScraperPage.js, ImagePage.js, SessionPage.js) once verified unused.
+
+---
+
+#### 7. `backend/app.py` Functions, Routes & Notes (Auto-Extracted)
+
+* `L100` **`_optional`**
+* `L114` **`_load_scrapers`**
+* `L121` **`_load_smart_room`**
+* `L127` **`_load_chat_agent`**
+* `L215` **`_warmup_multimodal_models`** ? Preload vision, Urdu ASR, fusion, text-embedder, and audio-emotion weights into module singletons.
+* `L260` **`get_rag_pipeline`**
+* `L288` **`calculate_clinical_indicators`** ? Turns model probabilities and face measurements into descriptive behavior indicators.
+* `L420` **`format_result`** ? Adds friendly labels and next-step guidance to one text-model result.
+* `L447` **`_consented`**
+* `L458` **`_finalize_retention`** ? Apply the retention policy after analysis. Returns True if the file was kept.
+* `L478` **`error_response`**
+* `L486` **`require_json`**
+* `L501` **`require_model`**
+* `L517` **`unavailable`**
+* `L525` **`_first_file`**
+* `L537` **`_persist`** ? Persist the multipart file under the first matching key.
+* `L577` **`_guard`** ? Maps module errors to clean JSON responses (never an HTML 500).
+* `L613` **`_start_timer`** (@app.before_request)
+* `L619` **`_add_timing`** (@app.after_request)
+* `L634` **`_too_large`** (@app.errorhandler(413))
+* `L643` **`_nf`** (@app.errorhandler(404))
+* `L652` **`_mna`** (@app.errorhandler(405))
+* `L662` **`_modules`**
+* `L673` **`root`** (@app.route('/', methods=['GET']))
+* `L683` **`health`** (@app.route('/api/health', methods=['GET']))
+* `L723` **`predict`** (@app.route('/api/predict', methods=['POST']), @require_json, @require_model)
+* `L765` **`predict_batch_route`** (@app.route('/api/predict/batch', methods=['POST']), @require_json, @require_model)
+* `L815` **`explain`** (@app.route('/api/explain', methods=['POST']), @require_json, @require_model)
+* `L871` **`score_assessment`** (@app.route('/api/assessment', methods=['POST']), @require_json)
+* `L983` **`image_predict`** (@app.route('/api/image/predict', methods=['POST']), @_guard)
+* `L1027` **`video_predict`** (@app.route('/api/video/predict', methods=['POST']), @_guard)
+* `L1112` **`video_frame`** (@app.route('/api/video/frame', methods=['POST']), @_guard)
+* `L1182` **`audio_analyze`** (@app.route('/api/audio/analyze', methods=['POST']), @app.route('/api/audio/predict', methods=['POST']), @_guard)
+* `L1223` **`uploads_list`** (@app.route('/api/uploads', methods=['GET']))
+* `L1240` **`uploads_get`** (@app.route('/api/uploads/<asset_id>', methods=['GET']))
+* `L1255` **`uploads_delete`** (@app.route('/api/uploads/<asset_id>', methods=['DELETE']))
+* `L1268` **`uploads_scan`** (@app.route('/api/uploads/scan', methods=['POST']))
+* `L1286` **`uploads_label`** (@app.route('/api/uploads/label', methods=['POST']), @require_json)
+* `L1334` **`_summarise`**
+* `L1352` **`_has_text`**
+* `L1362` **`scrape_reddit`** (@app.route('/api/scrape/reddit', methods=['POST']), @require_json, @require_model)
+* `L1447` **`scrape_twitter`** (@app.route('/api/scrape/twitter', methods=['POST']), @require_json, @require_model)
+* `L1550` **`companion_fallback`**
+* `L1593` **`chat`** (@app.route('/api/chat', methods=['POST']), @require_json)
+* `L1964` **`chat_reset`** (@app.route('/api/chat/reset', methods=['POST']), @require_json)
+* `L1988` **`rag_upload`** (@app.route('/api/rag/upload', methods=['POST']), @app.route('/api/v1/rag/upload', methods=['POST']))
+* `L2082` **`rag_documents`** (@app.route('/api/rag/documents', methods=['GET']), @app.route('/api/v1/rag/documents', methods=['GET']))
+* `L2131` **`rag_query`** (@app.route('/api/rag/query', methods=['POST']), @require_json)
+* `L2202` **`_guard_request`** (@app.before_request)
+* `L2271` **`_finish_request`** (@app.after_request)
+* `L2334` **`_text_reliability`** ? min(1, tokens / 4): very short inputs carry little emotional evidence.
+* `L2339` **`_vision_reliability`** ? Reliability of verified face detections; unscored or poor-quality faces contribute nothing.
+* `L2378` **`_audio_reliability`** ? Voiced-speech ratio (rescaled, see AUDIO_NOMINAL_VOICED_RATIO). Unknown -> 1.0 (neutral).
+* `L2394` **`_annotated_face_uri`** ? XAI: annotated landmark / region-boundary map for the primary face as a data: URI (or None).
+* `L2414` **`_audio_heatmap_uri`** ? XAI: mel-spectrogram + voiced-F0 + pause-marker heatmap as a data: URI (or None).
+* `L2426` **`generate_clinical_report`** ? Thin wrapper: builds the clinical report, then attaches this request's XAI overlays
+* `L2441` **`_recognized_audio_transcript`** ? Return recognized speech text from the supported ASR response shapes.
+* `L2459` **`_extract_audio_from_video`** ? Demux audio stream from a video container into a 16kHz mono WAV using PyAV (bundled with faster-whisper).
+* `L2492` **`_normalized_emotion_probabilities`**
+* `L2517` **`_baseline_face_quality_error`**
+* `L2576` **`_compare_to_neutral_baseline`**
+* `L2626` **`baseline_status`** (@app.route('/api/baseline/status', methods=['GET']), @_guard)
+* `L2640` **`enroll_neutral_baseline`** (@app.route('/api/baseline/enroll', methods=['POST']), @_guard)
+* `L2741` **`portal_mood_checkin`** (@app.route('/api/v1/portal/mood-checkin', methods=['POST']), @_guard)
+* `L2845` **`analyze_multimodal`** (@app.route('/api/analyze', methods=['POST']), @_guard) ? Analyze the text and media a person chooses to share in one request.
+* `L3662` **`_portal_user_exists`**
+* `L3671` **`_portal_int`**
+* `L3685` **`_portal_row`**
+* `L3691` **`portal_users`** (@app.route('/api/portal/users', methods=['GET']), @_guard)
+* `L3705` **`portal_counselors`** (@app.route('/api/portal/counselors', methods=['GET']), @_guard)
+* `L3745` **`portal_connections`** (@app.route('/api/portal/connections', methods=['GET']), @_guard)
+* `L3777` **`portal_connect`** (@app.route('/api/portal/connect', methods=['POST']), @require_json, @_guard)
+* `L3848` **`portal_save_report`** (@app.route('/api/portal/reports', methods=['POST']), @require_json, @_guard)
+* `L3912` **`portal_reports`** (@app.route('/api/portal/reports', methods=['GET']), @_guard)
+* `L4022` **`portal_create_meeting`** (@app.route('/api/portal/meetings', methods=['POST']), @require_json, @_guard)
+* `L4082` **`portal_list_meetings`** (@app.route('/api/portal/meetings', methods=['GET']), @_guard)
+* `L4125` **`portal_update_meeting`** (@app.route('/api/portal/meetings/<int:meeting_id>', methods=['PATCH']), @require_json, @_guard)
+* `L4188` **`_portal_new_user_exists`**
+* `L4197` **`_portal_is_assigned`**
+* `L4208` **`_portal_report_payload`**
+* `L4213` **`_portal_risk_level`**
+* `L4293` **`_save_clinical_report`**
+* `L4398` **`_list_clinical_reports`**
+* `L4492` **`portal_bootstrap`** (@app.route('/api/portal/bootstrap', methods=['GET']), @_guard)
+* `L4573` **`portal_student_trajectory`** (@app.route('/api/portal/trajectory/<int:student_id>', methods=['GET']), @_guard)
+* `L4589` **`portal_create_appointment`** (@app.route('/api/portal/appointments', methods=['POST']), @require_json, @_guard)
+* `L4638` **`portal_list_appointments`** (@app.route('/api/portal/appointments', methods=['GET']), @_guard)
+* `L4673` **`portal_update_appointment`** (@app.route('/api/portal/appointments', methods=['PATCH']), @app.route('/api/portal/appointments/<int:appointment_id>', methods=['PATCH']), @require_json, @_guard)
+* `L4736` **`portal_create_intervention`** (@app.route('/api/portal/interventions', methods=['POST']), @require_json, @_guard)
+* `L4790` **`portal_list_interventions`** (@app.route('/api/portal/interventions', methods=['GET']), @_guard)
+* `L4825` **`portal_update_intervention`** (@app.route('/api/portal/interventions', methods=['PATCH']), @app.route('/api/portal/interventions/<int:intervention_id>', methods=['PATCH']), @require_json, @_guard)
+* `L4880` **`portal_create_peer_post`** (@app.route('/api/portal/peer-posts', methods=['POST']), @require_json, @_guard)
+* `L4948` **`portal_list_peer_posts`** (@app.route('/api/portal/peer-posts', methods=['GET']), @_guard)
+* `L4974` **`portal_assign_counsellor`** (@app.route('/api/portal/assign', methods=['POST']), @require_json, @_guard)
+* `L5056` **`api_v1_verify_exercise`** (@app.route('/api/v1/verify-exercise', methods=['POST']))

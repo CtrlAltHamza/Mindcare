@@ -12,13 +12,6 @@
                           "needs_git_lfs":  true
                       },
                       {
-                          "module":  "vision",
-                          "file":  "vision/vit_full_finetuned_opset17.onnx",
-                          "size_mb":  327.46,
-                          "last_updated":  "2026-12-03 04:28:10",
-                          "needs_git_lfs":  true
-                      },
-                      {
                           "module":  "audio",
                           "file":  "audio/audio_multimodal_fusion_opset17.onnx",
                           "size_mb":  0.37,
@@ -31,13 +24,6 @@
                           "size_mb":  0.04,
                           "last_updated":  "2026-12-03 08:30:08",
                           "needs_git_lfs":  false
-                      },
-                      {
-                          "module":  "audio",
-                          "file":  "audio/urdu_ser_mindcare_opset17.onnx",
-                          "size_mb":  1204.6,
-                          "last_updated":  "2026-12-02 06:28:30",
-                          "needs_git_lfs":  true
                       },
                       {
                           "module":  "audio",

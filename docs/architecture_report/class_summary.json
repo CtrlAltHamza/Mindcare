@@ -1,0 +1,182 @@
+{
+  "scope": "Major classes and service boundaries in backend and ML code; legacy classes remain in their current modules.",
+  "disclaimer": "All behavioral model outputs are non-diagnostic. Existing Flask APIs retain their current response contracts.",
+  "classes": [
+    {
+      "name": "ScreeningService",
+      "module": "backend.services.screening_service",
+      "responsibility": "Orchestrates structured PHQ-9/GAD-7 scoring, optional persistence, model-signal status, and grounded references as separate output fields.",
+      "key_attributes": ["repository", "rag_engine"],
+      "key_methods": ["screen"],
+      "dependencies": ["core.screening.score_screening", "SQLiteCareRepository", "RAGEngine"]
+    },
+    {
+      "name": "RAGEngine",
+      "module": "backend.services.rag_engine",
+      "responsibility": "Loads a local, cited public-reference corpus and returns deterministic lexical retrieval results.",
+      "key_attributes": ["documents"],
+      "key_methods": ["retrieve", "format_citations"],
+      "dependencies": ["knowledge_base/corpus.json"]
+    },
+    {
+      "name": "LongitudinalService",
+      "module": "backend.services.longitudinal_service",
+      "responsibility": "Applies patient consent checks and asks the tracker for self-reported trends and session history.",
+      "key_attributes": ["repository", "tracker"],
+      "key_methods": ["patient_trends"],
+      "dependencies": ["SQLiteCareRepository", "LongitudinalTracker"]
+    },
+    {
+      "name": "CounselorCoordinationService",
+      "module": "backend.services.counselor_service",
+      "responsibility": "Coordinates assigned counselor caseload, human triage queue, and review submission.",
+      "key_attributes": ["repository"],
+      "key_methods": ["caseload", "triage_queue", "submit_review", "update_follow_up", "resolve_triage_item"],
+      "dependencies": ["SQLiteCareRepository"]
+    },
+    {
+      "name": "LongitudinalTracker",
+      "module": "backend.modules.longitudinal_tracker",
+      "responsibility": "Groups screening history by instrument and calculates score deltas and direction labels.",
+      "key_attributes": [],
+      "key_methods": ["summarize"],
+      "dependencies": ["core.screening.score_delta"]
+    },
+    {
+      "name": "SQLiteCareRepository",
+      "module": "backend.repositories.sqlite_care_repository",
+      "responsibility": "Persists pseudonymous patient and counselor profiles, consent, assignments, structured scores, check-ins/journals, reviews, and human triage queue items.",
+      "key_attributes": ["database_path"],
+      "key_methods": ["create_patient", "get_patient", "update_patient_consent", "create_counselor", "get_counselor", "assign_counselor", "list_caseload", "record_screening", "get_screening_history", "record_checkin", "get_checkin_history", "record_review", "update_follow_up_status", "get_triage_queue", "update_triage_status"],
+      "dependencies": ["SQLite", "backend.core.exceptions"]
+    },
+    {
+      "name": "OnnxModel",
+      "module": "backend.models.onnx_runtime",
+      "responsibility": "Loads an ONNX graph using CPUExecutionProvider and validates named input contracts before inference.",
+      "key_attributes": ["path", "session", "input_names", "output_names"],
+      "key_methods": ["predict"],
+      "dependencies": ["onnxruntime", "NumPy"]
+    },
+    {
+      "name": "InferenceRouter",
+      "module": "backend.models.inference_router",
+      "responsibility": "Runs ONNX inference first and optionally invokes a configured Python predictor on load/runtime failures, reporting the fallback explicitly.",
+      "key_attributes": ["model_path", "python_fallback"],
+      "key_methods": ["predict"],
+      "dependencies": ["OnnxModel", "logging"]
+    },
+    {
+      "name": "ScoreBand",
+      "module": "backend.core.schemas",
+      "responsibility": "Names a non-diagnostic screening score interval.",
+      "key_attributes": ["minimum", "maximum", "label"],
+      "key_methods": [],
+      "dependencies": []
+    },
+    {
+      "name": "ScreeningScore",
+      "module": "backend.core.schemas",
+      "responsibility": "Carries instrument, total, band, responses, and a descriptive human-review flag.",
+      "key_attributes": ["instrument", "total", "maximum", "band", "responses", "review_flag"],
+      "key_methods": ["to_dict"],
+      "dependencies": []
+    },
+    {
+      "name": "RAGPipeline",
+      "module": "backend.modules.rag.rag",
+      "responsibility": "Existing application retrieval pipeline for document upload, query, embedding, and persistence.",
+      "key_attributes": ["vector_store", "embedding_model (configuration-dependent)"],
+      "key_methods": ["upload_document", "query", "harvest_and_store_mental_health_docs"],
+      "dependencies": ["VectorStore", "existing embedding and retrieval helpers"]
+    },
+    {
+      "name": "VectorStore",
+      "module": "backend.modules.rag.rag",
+      "responsibility": "Existing persistent vector/document store and document-hash registry.",
+      "key_attributes": ["stored documents and vectors"],
+      "key_methods": ["find_document_by_hash", "register_document"],
+      "dependencies": ["filesystem", "NumPy/embedding components"]
+    },
+    {
+      "name": "LateFusion",
+      "module": "backend.modules.fusion.runtime",
+      "responsibility": "Existing runtime fusion across available modality probabilities with abstention and disagreement reporting.",
+      "key_attributes": ["threshold", "stacker"],
+      "key_methods": ["_features", "_synthesize_multimodal_report", "predict"],
+      "dependencies": ["ml.fusion.stack", "ml.common.calibrate", "NumPy"]
+    },
+    {
+      "name": "FusionRuntime",
+      "module": "backend.inference",
+      "responsibility": "Existing adapter that loads and calls multimodal fusion inference.",
+      "key_attributes": ["model/runtime state"],
+      "key_methods": ["load", "status", "predict"],
+      "dependencies": ["fusion model", "NumPy"]
+    },
+    {
+      "name": "MindCarePredictor",
+      "module": "backend.modules.text._mindcare_core",
+      "responsibility": "Existing text artifact/model loading and prediction boundary.",
+      "key_attributes": ["metadata", "vocabulary", "model state"],
+      "key_methods": ["_load_metadata", "_load_vocab", "_load_sbert", "_load_models"],
+      "dependencies": ["BiLSTMAttention", "SBERTBiLSTMEnsemble", "PyTorch"]
+    },
+    {
+      "name": "BiLSTMAttention",
+      "module": "backend.modules.text._mindcare_core",
+      "responsibility": "Existing sequence encoder and attention-based text classifier.",
+      "key_attributes": ["embedding", "BiLSTM", "attention", "classifier"],
+      "key_methods": ["forward"],
+      "dependencies": ["PyTorch"]
+    },
+    {
+      "name": "SBERTBiLSTMEnsemble",
+      "module": "backend.modules.text._mindcare_core",
+      "responsibility": "Existing text sequence classifier combined with sentence embeddings.",
+      "key_attributes": ["BiLSTM features", "sentence embedding projection", "gating/classifier layers"],
+      "key_methods": ["forward"],
+      "dependencies": ["PyTorch", "sentence embeddings"]
+    },
+    {
+      "name": "VisionEngine",
+      "module": "backend.inference",
+      "responsibility": "Existing frame-level vision inference, detector tracking, geometry, and emotion predictions.",
+      "key_attributes": ["detector", "classifier", "track/session state"],
+      "key_methods": ["status", "process_frame"],
+      "dependencies": ["EnsembleFaceDetector", "EmotionClassifier", "IouTracker"]
+    },
+    {
+      "name": "SERBackend",
+      "module": "backend.inference",
+      "responsibility": "Existing speech-emotion model loading and prediction adapter.",
+      "key_attributes": ["model/runtime state"],
+      "key_methods": ["_load_mindcare", "_load", "predict"],
+      "dependencies": ["audio model artifacts", "NumPy"]
+    },
+    {
+      "name": "MultimodalTriageAgent",
+      "module": "backend.modules.triage_agent",
+      "responsibility": "Existing orchestration for available media probes and tool-driven modality analysis.",
+      "key_attributes": ["configured tools and session state"],
+      "key_methods": ["probe_media", "run_vision_tool", "run_audio_asr_tool"],
+      "dependencies": ["vision/audio services", "SmartRoomSession"]
+    },
+    {
+      "name": "SmartRoomSession",
+      "module": "backend.modules.smart_room",
+      "responsibility": "Existing scoped temporary workspace and video/audio analysis session manager.",
+      "key_attributes": ["workspace", "retention settings", "analysis state"],
+      "key_methods": ["run", "cleanup", "_summarize"],
+      "dependencies": ["video/audio extractors", "filesystem"]
+    },
+    {
+      "name": "EarlyStopper",
+      "module": "ml.common.trainutils",
+      "responsibility": "Existing training helper for monitoring a validation metric and deciding when to stop.",
+      "key_attributes": ["best score", "patience", "counter"],
+      "key_methods": ["step", "should_stop"],
+      "dependencies": ["training loop"]
+    }
+  ]
+}

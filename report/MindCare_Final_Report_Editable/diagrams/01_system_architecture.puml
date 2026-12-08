@@ -1,0 +1,65 @@
+!theme plain
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam roundcorner 6
+skinparam defaultFontName "DejaVu Sans"
+skinparam defaultFontSize 12
+skinparam ArrowColor #2B4C7E
+skinparam NoteBackgroundColor #F8FAFC
+skinparam NoteBorderColor #94A3B8
+title MindCare Three-Tier Offline-First System Architecture
+left to right direction
+
+package "Presentation Tier (React 19 + TypeScript)" #EFF6FF {
+  [Student Check-In & Capture\n(/analysis-view, /assessment)] as UI_Checkin
+  [Counsellor Triage Portal\n(/report, ClinicalDashboard)] as UI_Counsellor
+  [Admin Analytics & RAG Uploader\n(/portal/admin)] as UI_Admin
+  [Cited RAG Companion Chat\n(/chat)] as UI_Chat
+}
+
+package "Workspace & Gateway Tier" #F0FDF4 {
+  [Express 4 Workspace API\n(Mindcare_Frontend/server.ts)\nHMAC Bearer RBAC + Proxy] as ExpressAPI
+  [Flask REST API Gateway\n(backend/app.py + workspace_routes.py)\n/api/* & /api/v1/* (Port 5000)] as FlaskAPI
+}
+
+package "Orchestration & Modality Inference Tier (TriageOrchestrator)" #FFF7ED {
+  [TriageOrchestrator Facade\n(backend/inference.py)] as Orch
+  [TextSentimentAnalyzer\nSBERT (all-MiniLM-L6-v2) + BiLSTM\n& XLM-RoBERTa Urdu/Roman-UR] as TextMod
+  [AudioEmotionAnalyzer\nWav2Vec2 Top-4 + 49-dim Prosody\n+ Whisper Urdu ASR] as AudioMod
+  [VisionEmotionAnalyzer\nViT + ConvNeXt ONNX + CLAHE\npy-feat AUs + MediaPipe Pose + rPPG] as VisionMod
+  [CrisisGuard\nRegex + Negation Guard\n+ Multilingual MiniLM Prototypes] as CrisisMod
+  [MultimodalFusionEngine\nLateFusion (6-class, T1.0:A0.9:V0.7)\nStepped-Care + 7-Day Forecaster] as FusionMod
+  [ClinicalRAGRetriever & RAGPipeline\nBGE-small-en-v1.5 + BM25 (0.30)] as RAGMod
+}
+
+database "Local Offline Persistence & Artifacts" #F8FAFC {
+  database "accounts.db\n(SQLite: Portal, Telemetry,\nReports, Appointments)" as AccountsDB
+  database "mindcare_care.sqlite3\n(Consent-Gated Care Repo)" as CareDB
+  database "mindcare.db\n(Express Workspace SQLite)" as ExpressDB
+  folder "./vector_store/\n(vectors.npy + chunks_metadata.json)" as VecStore
+  folder "./model_files/\n(ONNX, Joblib, Whisper, MediaPipe)" as ModelFiles
+}
+
+UI_Checkin --> ExpressAPI : HTTPS / JSON / Multipart
+UI_Counsellor --> ExpressAPI : Bearer Token
+UI_Admin --> ExpressAPI : Bearer Token
+UI_Chat --> ExpressAPI : POST /api/chat
+
+ExpressAPI --> ExpressDB : better-sqlite3
+ExpressAPI --> FlaskAPI : Forward /api/v1/analyze\n& /api/v1/portal/*
+
+FlaskAPI --> Orch : Validate & Dispatch
+FlaskAPI --> AccountsDB : SQLite Persistence
+FlaskAPI --> CareDB : Consent-Checked CRUD
+
+Orch --> TextMod
+Orch --> AudioMod
+Orch --> VisionMod
+Orch --> CrisisMod : Priority Safety Gate
+Orch --> FusionMod : Reliability-Weighted Fusion
+Orch --> RAGMod : Retrieve Cited Guidance
+
+TextMod ..> ModelFiles : ModelPaths
+AudioMod ..> ModelFiles : ModelPaths
+VisionMod ..> ModelFiles : ModelPaths
+RAGMod --> VecStore : Cosine + BM25 Search

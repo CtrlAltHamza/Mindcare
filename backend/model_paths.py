@@ -29,6 +29,7 @@ class ModelPaths:
         self.root = get_model_root(root)
         self.legacy_models = _default_repo_root() / "models"
         self.legacy_mp_models = Path(__file__).resolve().parent / "mp_models"
+        self.knowledge_corpus = _default_repo_root() / "knowledge_base" / "corpus.json"
 
         # Vision
         self.vision_vit = self.root / "vision" / "vit_full_finetuned_opset17.onnx"

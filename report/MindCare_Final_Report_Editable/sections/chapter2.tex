@@ -1,0 +1,103 @@
+\section{Related Work}
+\label{sec:related-work}
+
+\subsection{Standardized Clinical Screening and Stepped Care}
+In university counselling services, brief self-report instruments form the first line of structured intake. The nine-item Patient Health Questionnaire (PHQ-9) quantifies depressive symptom frequency over a two-week window and maps raw totals onto established severity bands~\cite{kroenke2001}. Similarly, the seven-item Generalized Anxiety Disorder scale (GAD-7) measures anxious symptom burden~\cite{spitzer2006}, while the Perceived Stress Scale (PSS-10) captures subjective appraisal of life unpredictability and overload~\cite{cohen1983}. In primary and non-specialized settings, the World Health Organization mhGAP Intervention Guide~\cite{who2016} outlines stepped-care pathways matching symptom intensity to routine psychoeducation, structured follow-up, or urgent specialist referral, anchored against diagnostic reference frameworks such as DSM-5~\cite{dsm5}. While fast and interpretable, static questionnaires rely solely on voluntary self-disclosure at a single instant and cannot reflect behavioral drift, vocal monotony, or masked distress between clinical visits.
+
+\subsection{Vision-Based Affect and Action Unit Analysis}
+Automated facial expression analysis builds on both categorical emotion corpora and anatomical muscle descriptors. Benchmark datasets such as FER2013~\cite{goodfellow2015} and AffectNet~\cite{mollahosseini2019} provide labeled facial images across basic emotion categories, enabling Vision Transformers (ViT)~\cite{dosovitskiy2021} and modern convolutional architectures such as ConvNeXt~\cite{liu2022convnext} to learn spatial facial representations. Complementing holistic expression labels, the Facial Action Coding System (FACS)~\cite{ekman1978,ekman1992} decomposes facial movement into discrete Action Units (AUs)---for instance distinguishing genuine Duchenne smiles involving cheek raising (AU06) and lip-corner pulling (AU12) from social or masked smiles lacking AU06 activation. Nevertheless, vision classifiers remain sensitive to ambient lighting, head pose, partial occlusion, and dataset shift. Consequently, visible facial expression must never be equated with internal clinical mood; MindCare enforces illumination normalization, Laplacian blur gating, and abstention-aware weighting when facial quality degrades.
+
+\subsection{Speech Emotion Recognition and Acoustic Prosody}
+Vocal biomarkers offer paralinguistic indicators that remain informative even when written text is brief or guarded. Controlled speech corpora such as RAVDESS~\cite{livingstone2018} established baselines for pitch, energy, and spectral dynamics across acted emotional states. More recently, self-supervised acoustic encoders such as wav2vec~2.0~\cite{baevski2020} learn contextualized speech representations directly from raw 16\,kHz waveforms, improving robustness over hand-crafted MFCCs alone, while weakly supervised sequence-to-sequence models such as Whisper~\cite{radford2023whisper} support multilingual automatic speech recognition (ASR) and language identification across South Asian speech families. Because transfer from acted English corpora to spontaneous Pakistani Urdu student speech suffers from speaker and cultural mismatch, MindCare pairs a locally trained Urdu speech-emotion probe over top-four wav2vec~2.0 transformer layers with explicit acoustic prosody features and speaker-relative pitch normalization.
+
+\subsection{Bilingual Text Processing and Crisis Safety}
+Bidirectional transformers such as BERT~\cite{devlin2019} and cross-lingual models like XLM-RoBERTa~\cite{conneau2020} capture syntactic and semantic context across diverse scripts, while Sentence-BERT (SBERT)~\cite{reimers2019} produces fixed-dimensional embeddings suitable for low-latency semantic similarity and downstream classification. In Pakistani digital communication, however, users fluidly switch between English, Perso-Arabic Urdu script, and ad-hoc Roman Urdu spellings while frequently employing negation (such as trailing \emph{nahi}) or hyperbolic idioms (\emph{``dying of laughter''}). Relying exclusively on opaque neural classifiers risks either over-triggering on benign idioms or missing negated self-harm statements. MindCare therefore separates semantic distress estimation from a deterministic, auditable crisis-safety layer combining Unicode normalization, idiom blanking, negation guards, and multilingual semantic prototypes.
+
+\subsection{Camera-Based Remote Photoplethysmography (rPPG)}
+Subtle periodic variations in facial skin reflectance caused by cardiac blood-volume pulses can be extracted from standard RGB video using ambient-light remote photoplethysmography (rPPG)~\cite{verkruysse2008}. Subsequent signal-processing formulations demonstrated that spatial averaging over facial skin regions followed by temporal bandpass filtering in the cardiac frequency band recovers pulse rate and inter-beat interval proxies without contact sensors~\cite{poh2010}. Because consumer webcams introduce motion artifacts and lighting fluctuations, camera-derived beats-per-minute (BPM) and root-mean-square of successive differences (RMSSD) estimates cannot substitute for medical-grade electrocardiography; within MindCare, they serve strictly as auxiliary autonomic-arousal proxies alongside behavioral observations.
+
+\subsection{Multimodal Fusion, Calibration, and Offline RAG}
+Integrating heterogeneous modalities requires calibrated uncertainty estimates because modern neural networks frequently exhibit overconfidence~\cite{guo2017calibration}. Availability- and confidence-aware late fusion prevents noisy or missing channels from corrupting a joint prediction and enables explicit abstention when combined evidence is weak. To ground psychoeducational guidance without hallucinating unsupported clinical claims, Retrieval-Augmented Generation (RAG)~\cite{lewis2020} conditions responses on passages retrieved from a curated reference store. Combining compact local dense embeddings such as \texttt{BAAI/bge-small-en-v1.5}~\cite{xiao2023bge} with BM25 lexical scoring~\cite{robertson2009bm25} allows institutional servers to return traceable \texttt{[Source N]} citations completely offline.
+
+\section{Comparison and Gap Analysis}
+\label{sec:gap-analysis}
+
+Table~\ref{tab:comparison} contrasts existing mental-health screening paradigms with the architectural gaps addressed by MindCare.
+
+\begin{table}[htbp]
+\centering
+\caption{Comparison of existing wellbeing-screening approaches and gaps addressed by MindCare.}
+\label{tab:comparison}
+\small
+\begin{tabularx}{\textwidth}{p{0.23\textwidth}p{0.34\textwidth}X}
+\toprule
+\textbf{Approach} & \textbf{Typical Strength} & \textbf{Gap Addressed by MindCare} \\
+\midrule
+Single-modality facial or speech classifier & Focused signal extraction from one sensory stream. & Lacks cross-modal corroboration, longitudinal history, cited psychoeducation, and counsellor triage queues. \\
+Static self-report instruments (PHQ-9 / GAD-7) & Clinically validated bands and fast administration. & Misses paralinguistic, facial, rPPG, and keystroke cues as well as multi-week trajectory slopes between visits. \\
+English-only sentiment chatbots & Natural conversational engagement. & Fails on Urdu/Roman-Urdu code-switching, lacks explicit crisis-override guarantees, and frequently relies on paid cloud APIs. \\
+Generic cloud LLM assistants & Broad generative fluency. & Raises data-residency concerns, lacks role-scoped RBAC, and cannot enforce auditable local clinical citations. \\
+MindCare platform & Offline-first multimodal fusion, multilingual crisis guard, local RAG, and role-scoped triage. & Remains a non-diagnostic decision-support prototype requiring expanded held-out validation and unified database consolidation. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Use Case Overview}
+\label{sec:use-cases}
+
+MindCare supports three primary human actors: \textbf{Student / Patient}, \textbf{Counsellor}, and \textbf{Administrator}. Students enroll or sign in, manage explicit storage consent, complete multimodal check-ins and standardized scales (PHQ-9, GAD-7, PSS-10), inspect non-diagnostic Clinical Observation Reports, interact with the cited RAG companion chat, and book counselling appointments. Counsellors review severity-sorted caseload queues with 7-day trajectory forecasts, inspect cross-modal reports, acknowledge crisis alerts, assign wellness interventions, and record follow-up notes. Administrators manage student-to-counsellor assignments, inspect anonymized cohort distributions, and upload verified reference guides into the local RAG vector store. Figure~\ref{fig:usecase} presents the UML Use Case diagram, and detailed scenarios UC-01 through UC-06 are documented in Appendix~\ref{app:use-cases}.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.95\textwidth]{diagrams/rendered/02_use_case.pdf}
+\caption{UML Use Case diagram of the MindCare triage and decision-support platform.}
+\label{fig:usecase}
+\end{figure}
+
+\section{Functional Requirements}
+\label{sec:func-req}
+
+Table~\ref{tab:functional-req} enumerates the core functional requirements (FR-01 through FR-15) implemented and tested across the backend and portal layers.
+
+\begin{longtable}{p{0.10\textwidth}p{0.84\textwidth}}
+\caption{MindCare functional requirements specification.}\label{tab:functional-req}\\
+\toprule
+\textbf{ID} & \textbf{Requirement Description} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{ID} & \textbf{Requirement Description (continued)} \\
+\midrule
+\endhead
+FR-01 & The system shall expose health endpoints (\texttt{/api/health}, \texttt{/api/v1/health}) reporting service readiness, retention mode, and loaded model status. \\
+FR-02 & The system shall accept non-empty text (up to 8,000 characters, batch up to 50--64 items) and return descriptive emotion probabilities and distortion indicators. \\
+FR-03 & The system shall accept audio clips, enforce voiced-speech and SNR quality gates, and return Urdu/English SER probabilities, transcript, and four vocal indicators. \\
+FR-04 & The system shall accept facial images, enforce blur and illumination checks, and return ViT/ConvNeXt expression probabilities, FACS action units, and pose cues. \\
+FR-05 & The system shall support video and live webcam frame streams, sampling frames for visual affect and CPU-based forehead rPPG BPM/RMSSD estimation. \\
+FR-06 & The system shall accept multimodal requests at \texttt{/api/v1/analyze} and report explicitly which channels were analyzed, skipped, or degraded. \\
+FR-07 & The system shall screen all submitted and transcribed text through the centralized English, Urdu, and Roman Urdu \texttt{CrisisGuard} detector. \\
+FR-08 & The system shall guarantee crisis-override priority during fusion so no statistical modality output can downgrade a positive crisis flag. \\
+FR-09 & The system shall score structured PHQ-9, GAD-7, and PSS-10 questionnaires and log longitudinal telemetry when a student identifier is provided. \\
+FR-10 & The system shall retrieve locally indexed psychoeducational passages with traceable \texttt{[Source N]} citations and support document uploads via \texttt{/api/rag/upload}. \\
+FR-11 & The system shall authenticate students and counsellors via HMAC-signed Bearer tokens and support role-scoped portal bootstrap operations. \\
+FR-12 & The system shall enforce role and assignment boundaries so counsellors access only their assigned students and students access only their own records. \\
+FR-13 & The system shall support saving Clinical Observation Reports, scheduling appointments, assigning wellness milestones, and recording counsellor review notes. \\
+FR-14 & The system shall honor explicit screening/storage consent and configurable upload retention policies (\texttt{dev}, \texttt{consent}, \texttt{off}). \\
+FR-15 & The system shall label every inference payload as non-diagnostic (\texttt{is\_diagnosis: false}) and return explicit unavailable fallbacks rather than fabricated predictions. \\
+\bottomrule
+\end{longtable}
+
+\section{Non-Functional Requirements}
+\label{sec:nfr}
+
+\subsection{Reliability and Graceful Degradation}
+Missing, corrupted, silent, or blurry inputs must never be silently coerced into a confident ``normal'' or ``neutral'' prediction. Instead, quality gates reject unsuitable media with structured HTTP error envelopes (400, 415, or 422) or explicit \texttt{unavailable} modality entries. When fused confidence falls below the abstention threshold ($0.40$), the fusion engine returns \texttt{uncertain} (\texttt{abstain: true}) so counsellors are alerted to ambiguity.
+
+\subsection{Usability and Bilingual Accessibility}
+The React~19 interface surfaces consent notices, modality participation status, cross-modal congruence bars, printable Clinical Observation Reports, and clickable RAG citation pills clearly. Companion chat and safety rules support English, Urdu script, and Roman Urdu transliteration, though formal clinical usability testing remains future validation work.
+
+\subsection{Performance and Resource Bounds}
+MindCare targets local institutional deployment on a workstation equipped with an NVIDIA RTX~3060 GPU (6\,GB VRAM), keeping peak inference VRAM below 4\,GB and running lightweight signal extraction (rPPG, keystroke features, ONNX CPU paths) on CPU. Under isolated Flask \texttt{app.test\_client()} benchmarks with deterministic adapters, route-level p95 overhead remains below 20\,ms across all core endpoints (detailed in Chapter~5).
+
+\subsection{Privacy, Security, and Ethical Guardrails}
+All inference responses remain strictly descriptive behavioral indicators for human counsellor triage and never assert clinical diagnoses. Workspace endpoints validate HMAC-SHA256 signed tokens with expiration and verification claims, passwords are hashed via \texttt{scrypt}, and sensitive uploads obey explicit consent headers (\texttt{X-MindCare-Consent: 1}) and retention settings while keeping data on institutional SQLite and file stores with zero external cloud inference required.

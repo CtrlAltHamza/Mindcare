@@ -1,0 +1,70 @@
+classDiagram
+    class ScreeningService {
+        +repository
+        +rag_engine
+        +screen(instrument, responses, patient_id, model_signal, guidance_query)
+    }
+    class RAGEngine {
+        +documents
+        +retrieve(query, top_k)
+        +format_citations(passages)
+    }
+    class LongitudinalService {
+        +repository
+        +tracker
+        +patient_trends(patient_id)
+    }
+    class CounselorCoordinationService {
+        +repository
+        +caseload(counselor_id)
+        +triage_queue(counselor_id)
+        +submit_review(...)
+    }
+    class LongitudinalTracker {
+        +summarize(screening_history, checkin_history)
+    }
+    class SQLiteCareRepository {
+        +database_path
+        +create_patient(...)
+        +record_screening(...)
+        +record_checkin(...)
+        +record_review(...)
+        +get_triage_queue(...)
+    }
+    class OnnxModel {
+        +path
+        +session
+        +predict(inputs)
+    }
+    class InferenceRouter {
+        +model_path
+        +python_fallback
+        +predict(inputs)
+    }
+    class LateFusion {
+        +threshold
+        +stacker
+        +predict(...)
+    }
+    class RAGPipeline {
+        +vector_store
+        +query(...)
+        +upload_document(...)
+    }
+    class ScreeningScore {
+        +instrument
+        +total
+        +maximum
+        +band
+        +review_flag
+        +to_dict()
+    }
+
+    ScreeningService --> SQLiteCareRepository : optional persistence
+    ScreeningService --> RAGEngine : cited education
+    ScreeningService --> ScreeningScore : structured result
+    LongitudinalService --> SQLiteCareRepository : consented histories
+    LongitudinalService --> LongitudinalTracker : trend aggregation
+    CounselorCoordinationService --> SQLiteCareRepository : caseload and reviews
+    InferenceRouter --> OnnxModel : ONNX-first CPU runtime
+    InferenceRouter ..> LateFusion : optional existing predictor

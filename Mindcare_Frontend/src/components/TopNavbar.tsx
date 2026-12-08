@@ -3,7 +3,6 @@ import {
   Activity,
   CalendarHeart,
   FileBarChart2,
-  KeyRound,
   LogOut,
   PhoneCall,
   ShieldCheck,
@@ -18,7 +17,6 @@ interface TopNavbarProps {
   onSelectSection: (section: MainSectionId) => void;
   authSession: AuthSession;
   activePatientName?: string;
-  onOpenRoleModal: () => void;
   onLogoutCounsellor: () => void;
   onTriggerHelpline: () => void;
 }
@@ -39,7 +37,6 @@ export function TopNavbar({
   onSelectSection,
   authSession,
   activePatientName,
-  onOpenRoleModal,
   onLogoutCounsellor,
   onTriggerHelpline,
 }: TopNavbarProps) {
@@ -129,17 +126,7 @@ export function TopNavbar({
               <LogOut className="w-3.5 h-3.5 text-emerald-400" />
               <span>Switch / Logout</span>
             </button>
-          ) : (
-            <button
-              type="button"
-              onClick={onOpenRoleModal}
-              className="px-3 py-1.5 rounded-lg border border-[#243A31] bg-[#14221C] hover:bg-[#1A2D25] text-xs font-medium text-[#E6EFEA] flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
-            >
-              <KeyRound className="w-3.5 h-3.5 text-emerald-400" />
-              <span className="hidden md:inline">Role Switch / Counsellor Login</span>
-              <span className="md:hidden">Staff Login</span>
-            </button>
-          )}
+          ) : null}
 
           <button
             type="button"

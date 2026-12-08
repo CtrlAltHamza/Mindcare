@@ -1,9 +1,12 @@
+// This guide draws a simple picture for each movement break.
+// The selected exercise controls which pose and cue are shown.
 import React from 'react';
 
 interface ExercisePoseGuideProps {
     slug: string;
 }
 
+// Shows the picture that matches the person's selected movement.
 export const ExercisePoseGuide: React.FC<ExercisePoseGuideProps> = ({ slug }) => {
     const id = (slug || '').toLowerCase();
     const isBreath = id.includes('breath');

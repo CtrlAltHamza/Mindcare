@@ -22,10 +22,17 @@ Production : gunicorn -w 1 --threads 4 -b 0.0.0.0:5000 --timeout 600 app:app
 Env        : MINDCARE_MODEL_DIR · MINDCARE_UPLOAD_DIR · CORS_ORIGINS · MINDCARE_MAX_UPLOAD_MB (500)
              MINDCARE_PERSIST_WEBCAM_FRAMES (1) · MINDCARE_WARMUP_MULTIMODAL (0) · PORT · FLASK_DEBUG
 """
+import os
+
+os.environ.setdefault("HF_HOME", "/tmp/huggingface")
+os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+os.environ.setdefault("TF_ENABLE_ONEDNN_OPTS", "0")
+os.environ.setdefault("OMP_NUM_THREADS", "2")
+os.environ.setdefault("MINDCARE_WHISPER_SIZE", "small")
+
 from modules.image_emotion.au_detector import detect_au as _detect_au
 import logging
 import math
-import os
 import re
 import sys
 import time
@@ -39,7 +46,8 @@ from functools import wraps
 
 from dotenv import load_dotenv
 
-load_dotenv()
+_backend_env = os.path.join(os.path.dirname(__file__), ".env")
+load_dotenv(dotenv_path=_backend_env if os.path.isfile(_backend_env) else None)
 
 from flask import Flask, g, jsonify, request
 from flask_cors import CORS
@@ -64,7 +72,6 @@ from api.schemas import (
 )
 
 from modules.fusion.labels import COMMON, to_common
-from modules.fusion.runtime import LateFusion
 from modules.fusion.clinical_report import generate_clinical_report as _generate_clinical_report
 from modules.safety.crisis import detect as detect_crisis
 from modules.image_emotion import config as image_emotion_config
@@ -165,13 +172,27 @@ _origins = [
     if o.strip()
 ]
 
-CORS(app, resources={r"/*": {"origins": _origins}})
+_local_dev_origin = re.compile(r"^https?://(?:localhost|127\.0\.0\.1)(?::\d+)?$")
+CORS(
+    app,
+    resources={
+        r"/*": {
+            "origins": [
+                *_origins,
+                "https://mindcare-flame.vercel.app",
+                _local_dev_origin,
+            ]
+        }
+    },
+    allow_headers=["Authorization", "Content-Type"],
+)
 
 UPLOAD_FOLDER = inference.UPLOAD_DIR
 
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
 REGISTRY = inference.get_registry()
+TRIAGE = inference.get_orchestrator()
 
 PERSIST_WEBCAM_FRAMES = (
     os.environ.get("MINDCARE_PERSIST_WEBCAM_FRAMES", "1") == "1"
@@ -202,10 +223,11 @@ except Exception as exc:
 
 
 MODEL_ERROR = None
+TEXT_MODEL_INFO = None
 
 try:
-    inference.warm_up()
-    logger.info("Text model ready.")
+    TEXT_MODEL_INFO = inference.warm_up()
+    logger.info("Six-class text emotion model ready.")
 
 except Exception as exc:
     MODEL_ERROR = str(exc)
@@ -269,6 +291,18 @@ def get_rag_pipeline():
             from modules.rag.rag import RAGPipeline
 
         _rag_pipeline = RAGPipeline()
+        indexed_chunks = _rag_pipeline.store.size()
+        if indexed_chunks:
+            logger.info(
+                "Clinical RAG index loaded: %d chunks from %s",
+                indexed_chunks,
+                _rag_pipeline.store.store_dir,
+            )
+        else:
+            logger.warning(
+                "Clinical RAG index is empty at %s; grounded answers require indexed documents.",
+                _rag_pipeline.store.store_dir,
+            )
 
     return _rag_pipeline
 
@@ -436,7 +470,7 @@ def format_result(trace: dict) -> dict:
         "icon": style["icon"],
         "color": style["color"],
         "urgent": bool(trace["safety_notice"]),
-        "model_used": "token-attention dual-head"
+        "model_used": trace.get("model_used", "six-class multilingual emotion model")
     })
 
     out["recommendations"] = recommendations_for(out)
@@ -731,7 +765,7 @@ def predict():
         return error_response(str(exc), 400)
 
     try:
-        pipeline_res = predict_pipeline(text)
+        pipeline_res = TRIAGE.analyze_text(text, predict_fn=predict_pipeline)
 
         formatted = format_result(pipeline_res)
 
@@ -779,9 +813,9 @@ def predict_batch_route():
         )
 
     try:
-        raw_batch_results = predict_batch([
+        raw_batch_results = TRIAGE.predict_text_batch([
             str(t) for t in texts
-        ])
+        ], predict_fn=predict_batch)
 
         results = []
 
@@ -822,7 +856,7 @@ def explain():
         return error_response('"text" is required.')
 
     try:
-        r = predict_pipeline(text)
+        r = TRIAGE.analyze_text(text, predict_fn=predict_pipeline)
 
         formatted_res = format_result(r)
 
@@ -990,7 +1024,7 @@ def image_predict():
     if err:
         return err
 
-    result, recs = inference.get_vision().analyze_image(path)
+    result, recs = TRIAGE.analyze_image(path)
     result["annotated_face_b64_uri"] = _annotated_face_uri(path, result)
 
     # Inject multi-dimensional indicators into vision telemetry response
@@ -1072,7 +1106,7 @@ def video_predict():
 
     asr = request.form.get("asr", "1") != "0"
 
-    result = inference.analyze_video_multimodal(
+    result = TRIAGE.analyze_video(
         path,
         audio_path=audio_path,
         asset_id=rec["asset_id"],
@@ -1148,7 +1182,7 @@ def video_frame():
 
     frame = inference.decode_image_bytes(raw)
 
-    result = inference.get_vision().analyze_stream_frame(
+    result = TRIAGE.analyze_stream_frame(
         inference.SESSIONS.get(sid),
         frame
     )
@@ -1189,7 +1223,7 @@ def audio_analyze():
     if err:
         return err
 
-    result = inference.analyze_audio_path(
+    result = TRIAGE.analyze_audio(
         path,
         asset_id=rec["asset_id"],
         asr=request.form.get("asr", "1") != "0",
@@ -1400,9 +1434,9 @@ def scrape_reddit():
 
         if usable:
 
-            raw_batch = predict_batch([
+            raw_batch = TRIAGE.predict_text_batch([
                 str(p["body"]) for p in usable
-            ])
+            ], predict_fn=predict_batch)
 
             for r in raw_batch:
 
@@ -1487,9 +1521,9 @@ def scrape_twitter():
 
         if usable:
 
-            raw_batch = predict_batch([
+            raw_batch = TRIAGE.predict_text_batch([
                 str(t["body"]) for t in usable
-            ])
+            ], predict_fn=predict_batch)
 
             for r in raw_batch:
 
@@ -1534,6 +1568,10 @@ ADVICE_RE = re.compile(
     r"(feel better|cope|manage|deal|handle|fix)|"
     r"any (advice|tips|suggestions)|give me (advice|tips)|help me|suggest)\b",
     re.I
+)
+COUNSELLOR_REQUEST_RE = re.compile(
+    r"\b(counsell?or|therapist|connect me|talk to someone|book a session|appointment)\b",
+    re.I,
 )
 
 
@@ -1593,25 +1631,66 @@ def companion_fallback(analysis):
 def chat():
 
     data = request.get_json(silent=True) or {}
+    import workspace_routes as _wr
+    claims = _wr._extract_user_claims()
+    if not claims:
+        return jsonify({"error": "Sign in is required.", "status": "error"}), 401
 
     if data.get("patientId") is not None or data.get("mode") == "clinical_rag":
-        import workspace_routes as _wr
-        claims = _wr._extract_user_claims()
-        if not claims:
-            return jsonify({"error": "Sign in is required.", "status": "error"}), 401
         msg_text = str(data.get("message") or "").strip()
         patient_id = str(data.get("patientId") or "").strip()
         mode = data.get("mode")
         if mode == "clinical_rag":
             if claims.get("role") != "counsellor":
-                return jsonify({"error": "Counsellor authentication required for Clinical Reference Assistant.", "status": "error"}), 401
+                return jsonify({"error": "Counsellor access is required for Clinical Reference Assistant.", "status": "error"}), 403
             if not msg_text:
                 return jsonify({"error": "Query message is required.", "status": "error"}), 400
             try:
                 rag_res = get_rag_pipeline().query(msg_text, top_k=4)
-                return jsonify(rag_res)
-            except Exception as exc:
-                return jsonify({"answer": f"Clinical RAG unavailable: {exc}", "sources": []})
+                if isinstance(rag_res, dict) and (
+                    rag_res.get("sources")
+                    or (
+                        rag_res.get("answer")
+                        and "information not found" not in str(rag_res["answer"]).lower()
+                    )
+                ):
+                    return jsonify(rag_res)
+                logger.warning("Clinical RAG returned no matching vector-store content; trying the local corpus.")
+            except Exception:
+                logger.exception("Clinical RAG vector retrieval failed; trying the local corpus.")
+
+            try:
+                from services.rag_engine import RAGEngine
+
+                passages = RAGEngine().retrieve(msg_text, top_k=4)
+                sources = [
+                    {
+                        "id": passage["id"],
+                        "title": passage["title"],
+                        "marker": passage["citation"]["source"],
+                        "score": passage["relevance"],
+                        "summary": passage["text"],
+                        "clinicalAction": passage["text"],
+                    }
+                    for passage in passages
+                ]
+                answer = (
+                    "\n\n".join(f"{index}. {source['summary']}" for index, source in enumerate(sources, 1))
+                    if sources
+                    else "No matching material was found in the local reference corpus. Try a broader search term."
+                )
+                return jsonify({
+                    "answer": answer,
+                    "sources": sources,
+                    "provider": "offline-local-corpus",
+                })
+            except Exception:
+                logger.exception("Clinical RAG local-corpus fallback failed.")
+                return jsonify({
+                    "error": "The local reference service is temporarily unavailable. Please try again.",
+                    "answer": "The local reference service is temporarily unavailable. Please try again.",
+                    "sources": [],
+                }), 503
 
         if claims.get("role") != "patient" or claims.get("sub") != patient_id:
             return jsonify({"error": "You can only access your own support chat.", "status": "error"}), 403
@@ -1620,10 +1699,25 @@ def chat():
 
         with portal_db.get_connection() as conn:
             _wr._ensure_workspace_tables(conn)
-            p_row = conn.execute("SELECT * FROM workspace_users WHERE id = ?", (patient_id,)).fetchone()
+            p_row = _wr._ensure_patient_workspace_profile(conn, claims)
             if not p_row:
                 return jsonify({"error": "Patient not found", "status": "error"}), 404
 
+            recent_rows = conn.execute(
+                """
+                SELECT sender, message FROM workspace_chat_messages
+                WHERE patient_id = ?
+                ORDER BY created_at DESC LIMIT 10
+                """,
+                (patient_id,),
+            ).fetchall()
+            recent_turns = [
+                {
+                    "role": "user" if row["sender"] == "patient" else "assistant",
+                    "content": row["message"],
+                }
+                for row in reversed(recent_rows)
+            ]
             now_p = _wr._now_iso()
             conn.execute(
                 """
@@ -1633,21 +1727,54 @@ def chat():
                 """,
                 (f"chat-u-{uuid.uuid4().hex[:8]}", patient_id, msg_text, now_p),
             )
-            crisis_hit = detect_crisis(msg_text)
+            try:
+                crisis_hit = TRIAGE.check_crisis(msg_text)
+            except Exception:
+                logger.exception("Support chat safety check failed; using the non-crisis fallback.")
+                crisis_hit = None
             is_crisis = bool(isinstance(crisis_hit, dict) and crisis_hit.get("hit"))
-            reply_text = (
-                "Main aapki fikrmand hoon. Apni hifazat ko pehle rakhein — kisi bharosemand shakhs ke saath rahen aur foran local emergency ya Umang (0317-4288665) se rabta karein."
-                if is_crisis
-                else "Thank you for sharing. I am here with you — would you like to try a grounding exercise or book a session with your campus counsellor?"
-            )
-            if _chat and not is_crisis:
+            counsellor_requested = bool(COUNSELLOR_REQUEST_RE.search(msg_text))
+            reply_text = ""
+            if is_crisis:
+                reply_text = (
+                    "Main aapki fikrmand hoon. Apni hifazat ko pehle rakhein — kisi bharosemand shakhs ke saath rahen aur foran local emergency ya Umang (0317-4288665) se rabta karein."
+                )
+            elif _chat:
+                agent = _chat[0]
+                rag_pipeline = None
                 try:
-                    _res = _chat[0].execute_turn(session_id=patient_id, user_message=msg_text, rag_pipeline=None)
-                    if isinstance(_res, dict) and _res.get("reply"):
-                        reply_text = _res["reply"]
+                    rag_pipeline = get_rag_pipeline()
                 except Exception:
-                    pass
+                    logger.exception("Support chat RAG pipeline is unavailable; using local corpus fallback.")
+                try:
+                    set_history = getattr(agent, "set_session_history", None)
+                    if callable(set_history):
+                        set_history(session_id=patient_id, turns=recent_turns)
+                    _res = agent.execute_turn(
+                        session_id=patient_id,
+                        user_message=msg_text,
+                        rag_pipeline=rag_pipeline,
+                    )
+                    if isinstance(_res, dict) and _res.get("status") != "error" and _res.get("reply"):
+                        reply_text = _res["reply"]
+                    else:
+                        logger.warning("Support chat agent returned no reply; using its local companion response.")
+                        offline_reply = getattr(agent, "offline_reply", None)
+                        if callable(offline_reply):
+                            reply_text = offline_reply(msg_text, rag_pipeline=rag_pipeline)
+                except Exception:
+                    logger.exception("Support chat engine failed; using its local companion response.")
+                    offline_reply = getattr(agent, "offline_reply", None)
+                    if callable(offline_reply):
+                        reply_text = offline_reply(msg_text, rag_pipeline=rag_pipeline)
+            if not reply_text:
+                return jsonify({
+                    "error": "The support companion is temporarily unavailable. Please try again.",
+                    "status": "error",
+                }), 503
+
             now_a = _wr._now_iso()
+            should_offer_booking = bool(p_row["assigned_counsellor_id"] or counsellor_requested)
             conn.execute(
                 """
                 INSERT INTO workspace_chat_messages
@@ -1658,8 +1785,12 @@ def chat():
                     f"chat-a-{uuid.uuid4().hex[:8]}",
                     patient_id,
                     reply_text,
-                    "book_session" if p_row["assigned_counsellor_id"] else "none",
-                    "Book Session with Linked Counsellor" if p_row["assigned_counsellor_id"] else None,
+                    "book_session" if should_offer_booking else "none",
+                    (
+                        "Book Session with Linked Counsellor"
+                        if p_row["assigned_counsellor_id"]
+                        else "View Counsellor Booking Options"
+                    ) if should_offer_booking else None,
                     p_row["assigned_counsellor_id"],
                     1 if is_crisis else 0,
                     now_a,
@@ -1742,7 +1873,7 @@ def chat():
     if not MODEL_ERROR:
 
         try:
-            r = predict_pipeline(message)
+            r = TRIAGE.analyze_text(message, predict_fn=predict_pipeline)
 
             analysis = format_result(r)
 
@@ -1825,7 +1956,7 @@ def chat():
         payload["safety_notice"] = analysis["safety_notice"]
 
     # ── Stepped Care tier via crisis detection ────────────────────────────
-    crisis_chat = detect_crisis(message)
+    crisis_chat = TRIAGE.check_crisis(message)
     crisis_hit = bool(crisis_chat.get("hit")) if isinstance(crisis_chat, dict) else False
     crisis_severity = crisis_chat.get("severity") if isinstance(crisis_chat, dict) else None
 
@@ -2179,18 +2310,7 @@ _hits = _collections.defaultdict(
 
 _hits_lock = _threading.Lock()
 
-LATE = LateFusion(
-    os.environ.get(
-        "MINDCARE_STACKER_PATH",
-        os.fspath(inference.MODEL_PATHS.fusion_stacker)
-    ),
-    float(
-        os.environ.get(
-            "MINDCARE_ABSTAIN_THRESHOLD",
-            "0.40"
-        )
-    )
-)
+LATE = TRIAGE.configure_late_fusion()
 
 _OPEN_PATHS = {
     "/api/health",
@@ -2678,7 +2798,7 @@ def enroll_neutral_baseline():
 
         result = predict_visual(path)
     else:
-        result, _faces = inference.get_vision().analyze_image(path)
+        result, _faces = TRIAGE.analyze_image(path)
 
     quality_error = _baseline_face_quality_error(result)
     if quality_error:
@@ -2859,8 +2979,21 @@ def analyze_multimodal():
             if request.is_json
             else request.form.get("text")
         )
+        transcript_context = validate_analyze_text(
+            body.get("transcript")
+            if request.is_json
+            else request.form.get("transcript")
+        )
     except ValidationError as exc:
         return error_response(str(exc), 400)
+    analysis_text = " ".join(
+        part for part in (text, transcript_context) if part
+    )
+    language_hint = (
+        body.get("language_hint")
+        if request.is_json
+        else request.form.get("language_hint")
+    )
 
     keystroke_metrics = body.get("keystroke_metrics")
     local_hour = body.get("local_hour")
@@ -2885,10 +3018,15 @@ def analyze_multimodal():
             "backspace_count": (0.0, 8000.0),
             "backspace_rate": (0.0, 1.0),
             "mean_pause_ms": (0.0, 60000.0),
+            "pause_count": (0.0, 10000.0),
+            "keystroke_count": (0.0, 50000.0),
+            "cadence_load": (0.0, 1.0),
+            "typing_duration_ms": (0.0, 3600000.0),
         }
         for key, value in keystroke_metrics.items():
             if key not in metric_limits:
-                return error_response(f"Unknown keystroke metric: {key}.", 400)
+                app.logger.warning("Ignoring unknown keystroke metric: %s", key)
+                continue
             if isinstance(value, bool):
                 return error_response(f"keystroke_metrics.{key} must be numeric.", 400)
             try:
@@ -2901,9 +3039,13 @@ def analyze_multimodal():
                     f"keystroke_metrics.{key} must be between {low:g} and {high:g}.",
                     400,
                 )
-            if key == "backspace_count" and not number.is_integer():
-                return error_response("keystroke_metrics.backspace_count must be an integer.", 400)
-            parsed_metrics[key] = int(number) if key == "backspace_count" else number
+            if key in ("backspace_count", "pause_count", "keystroke_count") and not number.is_integer():
+                return error_response(f"keystroke_metrics.{key} must be an integer.", 400)
+            parsed_metrics[key] = (
+                int(number)
+                if key in ("backspace_count", "pause_count", "keystroke_count")
+                else number
+            )
         keystroke_metrics = parsed_metrics
     if stroop_interference_ms not in (None, ""):
         if isinstance(stroop_interference_ms, bool):
@@ -2972,7 +3114,7 @@ def analyze_multimodal():
                     return error_response("User not found.", 404)
             baseline = portal_db.get_neutral_baseline(user_id)
 
-    if not (text or has_audio or has_image or has_video):
+    if not (text or transcript_context or has_audio or has_image or has_video):
         return error_response(
             "Send at least one of: text, audio, image, video.",
             400
@@ -2983,19 +3125,22 @@ def analyze_multimodal():
     rppg_data = None
 
     # ── TEXT ──────────────────────────────────────────────────────────────
-    if text:
-        crisis = detect_crisis(text)
-        per["text"] = {"input_text": text}
+    if analysis_text:
+        crisis = TRIAGE.check_crisis(analysis_text)
+        per["text"] = {"input_text": text, "context_text": analysis_text}
         if isinstance(crisis.get("trace"), dict):
             per["text"]["safety_trace"] = crisis["trace"]
 
         urdu_trace = None
+        urdu_selected = False
         try:
             from modules.text.urdu_sentiment import analyze_urdu_sentiment, is_urdu_text
-            if is_urdu_text(text):
-                urdu_trace = analyze_urdu_sentiment(text)
-        except Exception as exc:
-            logger.warning("Urdu text analysis unavailable; continuing with the standard text path: %s", exc)
+            urdu_selected = is_urdu_text(analysis_text) or language_hint in ("ur", "roman_ur")
+            if urdu_selected:
+                urdu_trace = analyze_urdu_sentiment(analysis_text)
+        except (RuntimeError, OSError, ValueError) as exc:
+            logger.warning("Urdu text model unavailable: %s", exc)
+            warnings.append(f"Urdu text model unavailable: {exc}")
 
         trace = None
         if urdu_trace is not None:
@@ -3006,7 +3151,7 @@ def analyze_multimodal():
             )
         else:
             try:
-                trace = predict_pipeline(text)
+                trace = TRIAGE.analyze_text(analysis_text, predict_fn=predict_pipeline)
             except ValueError as exc:
                 warnings.append(f"Text not usable: {exc}")
                 trace = None
@@ -3018,8 +3163,16 @@ def analyze_multimodal():
                     "selected_emotion",
                     "emotion_confidence",
                     "emotion_probabilities",
+                    "detected_emotions",
+                    "multi_label",
                     "language_supported",
                     "script_note",
+                    "language",
+                    "language_name",
+                    "language_confidence",
+                    "language_source",
+                    "model_used",
+                    "urdu_model_used",
                 )
                 if key in trace
             })
@@ -3060,14 +3213,10 @@ def analyze_multimodal():
                 text_probs=trace.get("emotion_probabilities")
             )
 
-            if trace.get("language_supported", True):
-                modal["text"] = to_common(trace["emotion_probabilities"])
-                reliabilities["text"] = _text_reliability(text)
-            elif urdu_trace is None:
-                warnings.append(
-                    "Text is mostly outside the English vocabulary; "
-                    "the text emotion model was not used."
-                )
+            trace_probabilities = trace.get("emotion_probabilities")
+            if isinstance(trace_probabilities, dict):
+                modal["text"] = to_common(trace_probabilities)
+                reliabilities["text"] = _text_reliability(analysis_text)
 
     # ── AUDIO ─────────────────────────────────────────────────────────────
     if has_audio:
@@ -3079,7 +3228,7 @@ def analyze_multimodal():
         if audio_language and audio_language.strip().lower() == "ur":
             audio_language = "urdu"
 
-        res = inference.analyze_audio_path(
+        res = TRIAGE.analyze_audio(
             path,
             asset_id=rec["asset_id"],
             asr=request.form.get("asr", "1") != "0",
@@ -3109,7 +3258,7 @@ def analyze_multimodal():
         reliabilities["audio"] = _audio_reliability(res)
 
         if tx:
-            crisis = detect_crisis(text or "", extra_texts=[tx])
+            crisis = TRIAGE.check_crisis(text or "", extra_texts=[tx])
             if isinstance(per.get("text"), dict):
                 per["text"]["safety_trace"] = crisis.get("trace", {})
 
@@ -3129,7 +3278,7 @@ def analyze_multimodal():
         # testing many different pictures will be uploaded from the same account.
         # Any future identity verification must be gated by
         # image_emotion_config.IDENTITY_MATCH_ENABLED.
-        res, _recs = inference.get_vision().analyze_image(path)
+        res, _recs = TRIAGE.analyze_image(path)
         res["annotated_face_b64_uri"] = _annotated_face_uri(path, res)
         g.annotated_face_b64_uri = res["annotated_face_b64_uri"]
 
@@ -3229,7 +3378,7 @@ def analyze_multimodal():
                 rppg_data = {"available": False}
 
             try:
-                _vm_result = inference.analyze_video_multimodal(
+                _vm_result = TRIAGE.analyze_video(
                     vpath,
                     audio_path=None,
                     asset_id=vrec["asset_id"],
@@ -3318,49 +3467,52 @@ def analyze_multimodal():
             })
 
     # ── Urdu spoken text fallback ─────────────────────────────────────────
-    if not text and isinstance(per.get("audio"), dict):
+    if not analysis_text and isinstance(per.get("audio"), dict):
         spoken_text = _recognized_audio_transcript(per["audio"])
         if spoken_text:
             try:
-                from modules.text.urdu_sentiment import (
-                    analyze_urdu_sentiment,
-                    is_urdu_text,
-                )
-                if is_urdu_text(spoken_text):
-                    urdu_result = analyze_urdu_sentiment(spoken_text)
-                    emotion_probabilities = urdu_result.get("emotion_probabilities", {})
-                    if not isinstance(emotion_probabilities, dict):
-                        emotion_probabilities = {}
-                    per["text"] = {
-                        "selected_emotion": urdu_result.get("selected_emotion", "normal"),
-                        "emotion_confidence": urdu_result.get("emotion_confidence", 0.5),
-                        "emotion_probabilities": emotion_probabilities,
-                        "probabilities": emotion_probabilities,
-                        "language_supported": True,
-                        "transcribed_from_audio": True,
-                        "input_text": spoken_text,
-                        "clinical_indicators": {
-                            **calculate_clinical_indicators(
-                                text_probs=emotion_probabilities
-                            ),
-                            "anhedonia_language_score": float(
-                                emotion_probabilities.get("sad", 0.0)
-                            ),
-                            "cognitive_distortion_rate": float(
-                                emotion_probabilities.get("sad", 0.0)
-                            ),
-                            "linguistic_worry_index": float(
-                                emotion_probabilities.get("anxious", 0.0)
-                            ),
-                        },
-                    }
-                    modal["text"] = to_common(emotion_probabilities)
-                    reliabilities["text"] = _text_reliability(spoken_text)
+                from modules.text.urdu_sentiment import analyze_urdu_sentiment
+
+                urdu_result = analyze_urdu_sentiment(spoken_text)
+                emotion_probabilities = urdu_result.get("emotion_probabilities", {})
+                if not isinstance(emotion_probabilities, dict):
+                    emotion_probabilities = {}
+                per["text"] = {
+                    "selected_emotion": urdu_result.get("selected_emotion", "normal"),
+                    "emotion_confidence": urdu_result.get("emotion_confidence", 0.5),
+                    "emotion_probabilities": emotion_probabilities,
+                    "probabilities": emotion_probabilities,
+                    "detected_emotions": urdu_result.get("detected_emotions", []),
+                    "multi_label": urdu_result.get("multi_label", False),
+                    "explainability": urdu_result.get("explainability"),
+                    "language": urdu_result.get("language"),
+                    "language_name": urdu_result.get("language_name"),
+                    "language_confidence": urdu_result.get("language_confidence"),
+                    "language_source": urdu_result.get("language_source"),
+                    "transcribed_from_audio": True,
+                    "input_text": spoken_text,
+                    "clinical_indicators": {
+                        **calculate_clinical_indicators(
+                            text_probs=emotion_probabilities
+                        ),
+                        "anhedonia_language_score": float(
+                            emotion_probabilities.get("sad", 0.0)
+                        ),
+                        "cognitive_distortion_rate": float(
+                            emotion_probabilities.get("sad", 0.0)
+                        ),
+                        "linguistic_worry_index": float(
+                            emotion_probabilities.get("anxious", 0.0)
+                        ),
+                    },
+                }
+                modal["text"] = to_common(emotion_probabilities)
+                reliabilities["text"] = _text_reliability(spoken_text)
             except Exception as exc:
                 logger.warning("Spoken Urdu text analysis skipped: %s", exc)
 
     # ── Fusion ────────────────────────────────────────────────────────────
-    fused = LATE.fuse(
+    fused = TRIAGE.fuse_behavioral_signals(
         modal,
         crisis,
         visual_obs=per.get("vision"),
@@ -3554,9 +3706,9 @@ def analyze_multimodal():
 
     # ── Spoken crisis re-check ────────────────────────────────────────────
     if _audio_tx and not (crisis and crisis.get("hit")):
-        crisis = detect_crisis(text or "", extra_texts=[_audio_tx])
+        crisis = TRIAGE.check_crisis(text or "", extra_texts=[_audio_tx])
         if crisis and crisis.get("hit"):
-            fused = LATE.fuse(
+            fused = TRIAGE.fuse_behavioral_signals(
                 modal,
                 crisis,
                 visual_obs=per.get("vision"),
@@ -4889,7 +5041,7 @@ def portal_create_peer_post():
     if not isinstance(content, str) or not content.strip():
         return error_response("content is required.", 400)
 
-    crisis = detect_crisis(content)
+    crisis = TRIAGE.check_crisis(content)
     with portal_db.get_connection() as connection:
         if not _portal_new_user_exists(connection, student_id, "student"):
             return error_response("Student not found.", 404)

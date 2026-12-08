@@ -208,11 +208,6 @@ def _authenticate_workspace_request():
         "/api/v1/auth/student-login",
     }:
         return None
-    if request.path in {
-        "/api/v1/portal/bootstrap",
-        "/api/v1/portal/appointments",
-    } and not request.headers.get("Authorization", "").startswith("Bearer "):
-        return None
     claims = _extract_user_claims()
     if not claims:
         return _json_err("Sign in is required.", 401)
@@ -225,9 +220,11 @@ def _authenticate_workspace_request():
 def _require_counsellor_auth(fn):
     @wraps(fn)
     def wrapper(*args, **kwargs):
-        claims = _extract_counsellor_claims()
+        claims = _extract_user_claims()
         if not claims:
             return _json_err("Counsellor authentication required.", 401)
+        if claims.get("role") != "counsellor":
+            return _json_err("Counsellor access is required for this action.", 403)
         request.counsellor_claims = claims  # type: ignore[attr-defined]
         return fn(*args, **kwargs)
 
@@ -477,6 +474,34 @@ def _ensure_workspace_tables(conn) -> None:
             )
 
 
+def _ensure_patient_workspace_profile(conn, claims: dict, created_at: str | None = None):
+    if claims.get("role") != "patient":
+        return None
+    patient_id = str(claims["sub"])
+    row = conn.execute(
+        "SELECT * FROM workspace_users WHERE id = ?",
+        (patient_id,),
+    ).fetchone()
+    if row:
+        return row
+    conn.execute(
+        """
+        INSERT INTO workspace_users (id, name, email, role, created_at)
+        VALUES (?, ?, ?, 'patient', ?)
+        """,
+        (
+            patient_id,
+            str(claims.get("name") or claims.get("email") or "Student"),
+            str(claims.get("email") or ""),
+            created_at or _now_iso(),
+        ),
+    )
+    return conn.execute(
+        "SELECT * FROM workspace_users WHERE id = ?",
+        (patient_id,),
+    ).fetchone()
+
+
 def _map_user(row) -> dict:
     keys = row.keys() if hasattr(row, "keys") else ()
     raw_slots = row["available_slots_json"] if "available_slots_json" in keys else "[]"
@@ -520,10 +545,7 @@ def _resolve_patient_id(conn, raw_id: str) -> str:
     ).fetchone()
     if row:
         return row["id"]
-    first_patient = conn.execute(
-        "SELECT id FROM workspace_users WHERE role = 'patient' ORDER BY created_at ASC LIMIT 1"
-    ).fetchone()
-    return first_patient["id"] if first_patient else cleaned
+    return cleaned
 
 
 # ── Auth Routes ─────────────────────────────────────────────────────────────
@@ -891,9 +913,15 @@ def bootstrap():
 @workspace_bp.route("/api/patient/<patient_id>/workspace", methods=["GET"])
 def patient_workspace(patient_id: str):
     claims = request.auth_claims  # type: ignore[attr-defined]
+    if claims.get("role") == "patient" and claims.get("sub") != patient_id:
+        return _json_err("You cannot access another student's workspace.", 403)
     with portal_db.get_connection() as conn:
         _ensure_workspace_tables(conn)
-        p_row = conn.execute("SELECT * FROM workspace_users WHERE id = ?", (patient_id,)).fetchone()
+        p_row = (
+            _ensure_patient_workspace_profile(conn, claims)
+            if claims.get("role") == "patient"
+            else conn.execute("SELECT * FROM workspace_users WHERE id = ?", (patient_id,)).fetchone()
+        )
         if not p_row:
             return _json_err("Patient profile not found", 404)
         if p_row["role"] != "patient" or not _authorize_patient_scope(conn, claims, patient_id):
@@ -1329,13 +1357,11 @@ def submit_assessment():
 
 
 @workspace_bp.route("/api/medications", methods=["POST"])
-@_require_patient_auth
+@_require_counsellor_auth
 def create_medication():
     body = request.get_json(silent=True) or {}
     patient_id = body.get("patientId")
-    claims = request.auth_claims  # type: ignore[attr-defined]
-    if str(patient_id or "") != claims["sub"]:
-        return _json_err("You can only update your own medication records.", 403)
+    claims = request.counsellor_claims  # type: ignore[attr-defined]
     name = str(body.get("name") or "").strip()
     dosage = str(body.get("dosage") or "").strip()
     schedule = str(body.get("schedule") or "").strip()
@@ -1347,6 +1373,8 @@ def create_medication():
     created_at = _now_iso()
     with portal_db.get_connection() as conn:
         _ensure_workspace_tables(conn)
+        if not _authorize_patient_scope(conn, claims, str(patient_id)):
+            return _json_err("You can only update medication records for students assigned to you.", 403)
         conn.execute(
             """
             INSERT INTO workspace_medications
@@ -1415,10 +1443,11 @@ def log_medication(med_id: str):
 
 
 @workspace_bp.route("/api/therapy-plans", methods=["POST"])
+@_require_counsellor_auth
 def create_therapy_plan():
     body = request.get_json(silent=True) or {}
     patient_id = body.get("patientId")
-    claims = request.auth_claims  # type: ignore[attr-defined]
+    claims = request.counsellor_claims  # type: ignore[attr-defined]
     title = str(body.get("title") or "").strip()
     if not patient_id or not title:
         return _json_err("patientId and title are required", 400)
@@ -1476,10 +1505,11 @@ def create_therapy_plan():
 
 
 @workspace_bp.route("/api/therapy-plans/<plan_id>/milestone", methods=["PATCH"])
+@_require_counsellor_auth
 def toggle_milestone(plan_id: str):
     body = request.get_json(silent=True) or {}
     milestone_id = body.get("milestoneId")
-    claims = request.auth_claims  # type: ignore[attr-defined]
+    claims = request.counsellor_claims  # type: ignore[attr-defined]
     with portal_db.get_connection() as conn:
         _ensure_workspace_tables(conn)
         row = conn.execute(
@@ -1488,7 +1518,7 @@ def toggle_milestone(plan_id: str):
         if not row:
             return _json_err("Therapy plan not found", 404)
         if not _authorize_patient_scope(conn, claims, row["patient_id"]):
-            return _json_err("You cannot update this care plan.", 403)
+            return _json_err("This care plan is not assigned to you.", 403)
 
         milestones = [
             {**m, "done": (not m.get("done")) if m.get("id") == milestone_id else m.get("done")}
@@ -1512,16 +1542,39 @@ def create_workspace_appointment():
     claims = request.auth_claims  # type: ignore[attr-defined]
     if str(patient_id or "") != claims["sub"]:
         return _json_err("You can only book appointments for your own account.", 403)
-    counsellor_id = body.get("counsellorId")
-    slot_iso = body.get("slotIso")
+    counsellor_id = str(body.get("counsellorId") or "").strip()
+    slot_iso = str(body.get("slotIso") or "").strip()
     reason = str(body.get("reason") or "").strip()
     if not all([patient_id, counsellor_id, slot_iso]):
         return _json_err("patientId, counsellorId, and slotIso are required", 400)
+    try:
+        slot = datetime.fromisoformat(slot_iso.replace("Z", "+00:00"))
+    except ValueError:
+        return _json_err("slotIso must be a valid ISO-8601 date and time.", 400)
+    if slot.tzinfo is None:
+        slot = slot.replace(tzinfo=timezone.utc)
+    slot_iso = slot.astimezone(timezone.utc).isoformat()
 
     appt_id = f"appt-{uuid.uuid4().hex[:8]}"
     created_at = _now_iso()
     with portal_db.get_connection() as conn:
         _ensure_workspace_tables(conn)
+        patient = _ensure_patient_workspace_profile(conn, claims, created_at)
+        if patient and patient["role"] != "patient":
+            return _json_err("The signed-in account is not a student.", 403)
+        counsellor = conn.execute(
+            "SELECT id FROM workspace_users WHERE id = ? AND role = 'counsellor'",
+            (counsellor_id,),
+        ).fetchone()
+        if not counsellor:
+            return _json_err("Counsellor not found.", 404)
+        if patient and patient["assigned_counsellor_id"] not in (None, counsellor_id):
+            return _json_err("Appointments must be booked with your assigned counsellor.", 403)
+        if patient and not patient["assigned_counsellor_id"]:
+            conn.execute(
+                "UPDATE workspace_users SET assigned_counsellor_id = ? WHERE id = ?",
+                (counsellor_id, claims["sub"]),
+            )
         latest = conn.execute(
             "SELECT risk_level FROM workspace_screenings WHERE patient_id = ? ORDER BY created_at DESC LIMIT 1",
             (patient_id,),
@@ -1534,7 +1587,7 @@ def create_workspace_appointment():
             """,
             (
                 appt_id,
-                patient_id,
+                claims["sub"],
                 counsellor_id,
                 slot_iso,
                 reason,
@@ -1542,7 +1595,16 @@ def create_workspace_appointment():
                 created_at,
             ),
         )
-    return jsonify({"ok": True, "id": appt_id})
+    return jsonify({
+        "ok": True,
+        "id": appt_id,
+        "patientId": claims["sub"],
+        "counsellorId": counsellor_id,
+        "slotIso": slot_iso,
+        "reason": reason,
+        "status": "scheduled",
+        "createdAt": created_at,
+    })
 
 
 @workspace_bp.route("/api/wellness-logs", methods=["POST"])
@@ -2059,23 +2121,11 @@ def update_workspace_appointment(appointment_id: str):
 
 @workspace_bp.route("/api/v1/portal/appointments", methods=["GET", "POST"])
 def workspace_portal_appointments():
-    if not request.headers.get("Authorization", "").startswith("Bearer "):
-        from flask import current_app
-        ep = "portal_create_appointment" if request.method == "POST" else "portal_list_appointments"
-        fn = current_app.view_functions.get(ep)
-        if fn is not None:
-            return fn()
-        return _json_err("Portal appointments endpoint unavailable.", 500)
-
     claims = _extract_user_claims()
     if not claims:
         return _json_err("Sign in is required.", 401)
     if request.method == "POST":
-        from flask import current_app
-        fn = current_app.view_functions.get("portal_create_appointment")
-        if fn is not None:
-            return fn()
-        return _json_err("Portal appointments endpoint unavailable.", 500)
+        return create_workspace_appointment()
 
     student_param = (request.args.get("student_id") or "").strip()
     with portal_db.get_connection() as conn:
@@ -2084,12 +2134,18 @@ def workspace_portal_appointments():
             resolved_id = _resolve_patient_id(conn, student_param)
             if claims["role"] == "patient" and claims["sub"] != resolved_id:
                 return _json_err("You cannot access another student's appointments.", 403)
-            if claims["role"] == "counsellor":
-                row = conn.execute(
-                    "SELECT assigned_counsellor_id FROM workspace_users WHERE id = ?",
+            patient = (
+                _ensure_patient_workspace_profile(conn, claims)
+                if claims["role"] == "patient"
+                else conn.execute(
+                    "SELECT * FROM workspace_users WHERE id = ?",
                     (resolved_id,),
                 ).fetchone()
-                if not row or row["assigned_counsellor_id"] != claims["sub"]:
+            )
+            if not patient or patient["role"] != "patient":
+                return _json_err("Student not found.", 404)
+            if claims["role"] == "counsellor":
+                if patient["assigned_counsellor_id"] != claims["sub"]:
                     return _json_err("This student is not assigned to you.", 403)
             appointments = _get_appointments_for_user(conn, resolved_id, "patient")
             counsellors = [
@@ -2101,17 +2157,13 @@ def workspace_portal_appointments():
             return jsonify({"patientId": resolved_id, "appointments": appointments, "counsellors": counsellors})
 
         if claims["role"] != "counsellor":
-            return _json_err("Counsellor authentication required for full appointments queue.", 401)
+            return _json_err("Counsellor access is required for the full appointments queue.", 403)
         appointments = _get_appointments_for_user(conn, claims["sub"], "counsellor")
         return jsonify({"counsellorId": claims["sub"], "appointments": appointments})
 
 
 @workspace_bp.route("/api/v1/portal/bootstrap", methods=["GET"])
 def workspace_portal_bootstrap():
-    if not request.headers.get("Authorization", "").startswith("Bearer "):
-        import app as _app_mod
-        return _app_mod.portal_bootstrap()
-
     claims = _extract_user_claims()
     if not claims:
         return _json_err("Sign in is required.", 401)
@@ -2123,7 +2175,14 @@ def workspace_portal_bootstrap():
             resolved_id = _resolve_patient_id(conn, user_id_param)
             if claims["role"] == "patient" and claims["sub"] != resolved_id:
                 return _json_err("You cannot access another student workspace.", 403)
-            p_row = conn.execute("SELECT * FROM workspace_users WHERE id = ?", (resolved_id,)).fetchone()
+            p_row = (
+                _ensure_patient_workspace_profile(conn, claims)
+                if claims["role"] == "patient"
+                else conn.execute(
+                    "SELECT * FROM workspace_users WHERE id = ?",
+                    (resolved_id,),
+                ).fetchone()
+            )
             if not p_row:
                 return _json_err("Student not found", 404)
             if claims["role"] == "counsellor" and p_row["assigned_counsellor_id"] != claims["sub"]:
@@ -2153,7 +2212,7 @@ def workspace_portal_bootstrap():
             })
 
         if claims["role"] != "counsellor":
-            return _json_err("Counsellor authentication required. Provide Bearer token.", 401)
+            return _json_err("Counsellor access is required. Provide a counsellor token.", 403)
         c_row = conn.execute(
             "SELECT * FROM workspace_users WHERE id = ? AND role = 'counsellor'",
             (claims["sub"],),

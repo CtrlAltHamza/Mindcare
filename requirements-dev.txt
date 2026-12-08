@@ -5,7 +5,6 @@ jiwer
 pytest
 librosa
 soundfile
-opencv-python-headless
 pillow
 flask
 flask-cors

@@ -46,6 +46,8 @@ os.environ["IDENTITY_MATCH_ENABLED"] = "false"
 
 import pytest
 
+pytestmark = [pytest.mark.slow, pytest.mark.model_eval]
+
 
 POETRY_SAMPLES = [
     ("melancholic", "English", "The rain keeps our unsent letters folded beneath the sill.", False),

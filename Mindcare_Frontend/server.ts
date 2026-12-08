@@ -176,9 +176,13 @@ function requireCounsellorAuth(
   res: express.Response,
   next: express.NextFunction
 ): void {
-  const claims = extractCounsellorClaims(req);
+  const claims = extractAuthClaims(req);
   if (!claims) {
     res.status(401).json({ error: 'Counsellor authentication required.' });
+    return;
+  }
+  if (claims.role !== 'counsellor') {
+    res.status(403).json({ error: 'Counsellor access is required for this action.' });
     return;
   }
   (req as any).counsellorClaims = claims;
@@ -274,9 +278,13 @@ function requireCounsellorStudentScope(
   res: express.Response,
   next: express.NextFunction
 ): void {
-  const claims = extractCounsellorClaims(req);
+  const claims = extractAuthClaims(req);
   if (!claims) {
     res.status(401).json({ error: 'Counsellor authentication required.' });
+    return;
+  }
+  if (claims.role !== 'counsellor') {
+    res.status(403).json({ error: 'Counsellor access is required for this action.' });
     return;
   }
   const patientId = String((req.body || {}).patientId || '').trim();
@@ -1181,7 +1189,7 @@ app.post('/api/assessments', requirePatientScope((req) => req.body?.patientId, [
 });
 
 // Medications & Adherence
-app.post('/api/medications', requirePatientScope((req) => req.body?.patientId), (req, res) => {
+app.post('/api/medications', requireCounsellorStudentScope, (req, res) => {
   try {
     const { patientId, name, dosage, schedule, prescriberNotes } = req.body;
     if (!patientId || !name || !dosage || !schedule) {
@@ -1220,15 +1228,15 @@ app.post('/api/medications/:medId/log', requirePatientScope((req) => req.body?.p
   }
 });
 
-// Therapy plans are scoped to the student's own record or an assigned counsellor.
-app.post('/api/therapy-plans', requirePatientScope((req) => req.body?.patientId), (req, res) => {
+// Only an assigned counsellor may create or update a therapy plan.
+app.post('/api/therapy-plans', requireCounsellorStudentScope, (req, res) => {
   try {
-    const { patientId, counsellorId, title, modality, goals, milestones } = req.body;
-    const claims = (req as any).authClaims as TokenClaims;
+    const { patientId, title, modality, goals, milestones } = req.body;
+    const claims = (req as any).counsellorClaims as TokenClaims;
     if (!patientId || !title) {
       return res.status(400).json({ error: 'patientId and title are required' });
     }
-    const persistedCounsellorId = claims.role === 'counsellor' ? claims.sub : null;
+    const persistedCounsellorId = claims.sub;
     const id = `plan-${crypto.randomUUID().slice(0, 8)}`;
     const now = new Date().toISOString();
     const formattedMilestones = (Array.isArray(milestones) ? milestones : []).map((m: any, idx: number) => ({
@@ -1240,12 +1248,12 @@ app.post('/api/therapy-plans', requirePatientScope((req) => req.body?.patientId)
     db.prepare(`
       INSERT INTO therapy_plans (id, patient_id, counsellor_id, title, modality, goals, milestones_json, status, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
-    `).run(id, patientId, persistedCounsellorId || counsellorId || null, title.trim(), (modality || 'CBT').trim(), (goals || '').trim(), JSON.stringify(formattedMilestones), now, now);
+    `).run(id, patientId, persistedCounsellorId, title.trim(), (modality || 'CBT').trim(), (goals || '').trim(), JSON.stringify(formattedMilestones), now, now);
 
     res.json({
       id,
       patientId,
-      counsellorId: persistedCounsellorId || counsellorId || null,
+      counsellorId: persistedCounsellorId,
       title,
       modality: modality || 'CBT',
       goals: goals || '',
@@ -1264,7 +1272,8 @@ app.patch('/api/therapy-plans/:planId/milestone', (req, res, next) => {
     .prepare('SELECT patient_id FROM therapy_plans WHERE id = ?')
     .get(req.params.planId) as { patient_id: string } | undefined;
   if (!plan) return res.status(404).json({ error: 'Therapy plan not found' });
-  requirePatientScope(() => plan.patient_id)(req, res, next);
+  req.body = { ...(req.body || {}), patientId: plan.patient_id };
+  requireCounsellorStudentScope(req, res, next);
 }, (req, res) => {
   try {
     const { planId } = req.params;
@@ -1288,78 +1297,42 @@ app.patch('/api/therapy-plans/:planId/milestone', (req, res, next) => {
   }
 });
 
-// Appointments & Session Notes
-app.post('/api/appointments', requirePatientScope((req) => req.body?.patientId, ['patient']), (req, res) => {
+async function forwardAppointmentRequest(
+  req: express.Request,
+  res: express.Response,
+  path: string
+): Promise<void> {
   try {
-    const { patientId, counsellorId, slotIso, reason } = req.body;
-    if (!patientId || !counsellorId || !slotIso) {
-      return res.status(400).json({ error: 'patientId, counsellorId, and slotIso are required' });
-    }
-    const id = `appt-${crypto.randomUUID().slice(0, 8)}`;
-    const createdAt = new Date().toISOString();
-    const latestScr = db.prepare('SELECT risk_level FROM screenings WHERE patient_id = ? ORDER BY created_at DESC LIMIT 1').get(patientId) as any;
-
-    db.prepare(`
-      INSERT INTO appointments (id, patient_id, counsellor_id, slot_iso, reason, status, session_notes, risk_at_session, created_at)
-      VALUES (?, ?, ?, ?, ?, 'scheduled', '', ?, ?)
-    `).run(id, patientId, counsellorId, slotIso, (reason || '').trim(), latestScr?.risk_level ?? null, createdAt);
-
-    res.json({ ok: true, id });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message || 'Failed to book appointment' });
+    const response = await fetch(`${getFlaskBackendUrl()}${path}`, {
+      method: req.method,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(req.headers.authorization ? { Authorization: req.headers.authorization } : {}),
+      },
+      ...(req.method === 'GET' ? {} : { body: JSON.stringify(req.body || {}) }),
+    });
+    const data = await response.json().catch(() => ({}));
+    res.status(response.status).json(data);
+  } catch (error) {
+    console.error('Flask appointment request failed:', error);
+    res.status(502).json({ error: 'Appointment service is unavailable. Please try again.' });
   }
+}
+
+// Keep legacy same-origin appointment callers on the Flask workspace database.
+app.post('/api/appointments', requirePatientScope((req) => req.body?.patientId, ['patient']), (req, res) => {
+  void forwardAppointmentRequest(req, res, '/api/appointments');
 });
 
 app.patch('/api/appointments/:appointmentId', requireCounsellorAuth, (req, res) => {
-  try {
-    const { appointmentId } = req.params;
-    const { status, sessionNotes } = req.body;
-    const existing = db.prepare('SELECT * FROM appointments WHERE id = ?').get(appointmentId) as any;
-    if (!existing) return res.status(404).json({ error: 'Appointment not found' });
-    const claims = (req as any).counsellorClaims as TokenClaims;
-    if (existing.counsellor_id !== claims.sub) {
-      return res.status(403).json({ error: 'This appointment is not assigned to you.' });
-    }
-
-    db.prepare('UPDATE appointments SET status = ?, session_notes = ? WHERE id = ?')
-      .run(status || existing.status, sessionNotes ?? existing.session_notes, appointmentId);
-
-    res.json({ ok: true });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message || 'Failed to update appointment' });
-  }
+  void forwardAppointmentRequest(req, res, `/api/appointments/${encodeURIComponent(req.params.appointmentId)}`);
 });
 
 // Portal Appointments (Student-scoped via ?student_id=4 OR Counsellor-protected view)
 app.get('/api/v1/portal/appointments', async (req, res) => {
-  try {
-    const studentParam = req.query.student_id ? String(req.query.student_id) : '';
-    const claims = extractAuthClaims(req);
-    if (!claims) return res.status(401).json({ error: 'Sign in is required.' });
-    if (studentParam) {
-      const resolvedId = resolvePatientId(studentParam);
-      if (claims.role === 'patient' && claims.sub !== resolvedId) {
-        return res.status(403).json({ error: 'You cannot access another student’s appointments.' });
-      }
-      if (claims.role === 'counsellor') {
-        const row = db.prepare('SELECT assigned_counsellor_id FROM users WHERE id = ?').get(resolvedId) as any;
-        if (!row || row.assigned_counsellor_id !== claims.sub) {
-          return res.status(403).json({ error: 'This student is not assigned to you.' });
-        }
-      }
-      const appointments = getAppointmentsForUser(resolvedId, 'patient');
-      const counsellors = (db.prepare("SELECT * FROM users WHERE role = 'counsellor' ORDER BY name ASC").all() as any[]).map(mapUserRow);
-      return res.json({ patientId: resolvedId, appointments, counsellors });
-    }
-
-    if (claims.role !== 'counsellor') {
-      return res.status(401).json({ error: 'Counsellor authentication required for full appointments queue.' });
-    }
-    const appointments = getAppointmentsForUser(claims.sub, 'counsellor');
-    res.json({ counsellorId: claims.sub, appointments });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message || 'Failed to fetch portal appointments' });
-  }
+  const claims = extractAuthClaims(req);
+  if (!claims) return res.status(401).json({ error: 'Sign in is required.' });
+  void forwardAppointmentRequest(req, res, req.originalUrl);
 });
 
 // Portal Bootstrap: Student-scoped (?user_id=4) OR Counsellor Protected Stepped-Care Queue

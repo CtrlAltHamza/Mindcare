@@ -1,3 +1,5 @@
+// This page gathers a person's check-ins, assessments, and care notes in one place.
+// It also gives counsellors a clear view of the same saved information.
 import React, { useEffect, useState } from 'react';
 import {
   Activity,
@@ -6,7 +8,6 @@ import {
   Eye,
   HeartHandshake,
   Layers,
-  Lock,
   PhoneCall,
   Printer,
   Sun,
@@ -14,11 +15,13 @@ import {
 } from 'lucide-react';
 import type {
   AssessmentRecord,
+  AudioProsodyMetrics,
   MedicationRecord,
   ReportSubTab,
   ScreeningRecord,
   TherapyPlan,
   UserProfile,
+  VisionMetrics,
 } from '../types/mindcare';
 import type { CareSectionFocus } from './CareAndMedications';
 import { fetchFlask } from '../utils/apiConfig';
@@ -45,11 +48,84 @@ interface ClinicalDashboardProps {
   activeSubTab?: ReportSubTab;
   onSelectSubTab?: (tab: ReportSubTab) => void;
   onOpenSanctuary?: () => void;
+  onOpenAppointments?: () => void;
   onOpenCareFocus?: (focus: CareSectionFocus) => void;
-  onOpenCounsellorLogin?: () => void;
   onFollowupRequested?: () => Promise<void> | void;
 }
 
+function recordOf(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+}
+
+function formatMetric(value: unknown): string {
+  if (typeof value === 'number' && Number.isFinite(value)) return value.toFixed(2);
+  return typeof value === 'string' ? value : 'Not available';
+}
+
+function numberMetric(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function ProbabilityBars({
+  title,
+  values,
+  states,
+  probabilityFor,
+}: {
+  title: string;
+  values: Record<string, unknown>;
+  states?: string[];
+  probabilityFor?: (values: Record<string, unknown>, state: string) => number;
+}) {
+  const entries = states
+    ? states.map((state) => [state, probabilityFor?.(values, state) ?? 0] as [string, number])
+    : Object.entries(values).filter(
+        (entry): entry is [string, number] =>
+          typeof entry[1] === 'number' && Number.isFinite(entry[1])
+      );
+  return (
+    <div>
+      <p className="text-[11px] font-semibold text-[#AFC3B8]">{title}</p>
+      {entries.length ? (
+        <div className="mt-2 space-y-2">
+          {entries.map(([state, value]) => {
+            const percentage = Math.max(0, Math.min(100, value <= 1 ? value * 100 : value));
+            return (
+              <div key={state} className="flex items-center gap-3 text-xs">
+                <span className="w-24 shrink-0 capitalize text-[#A5BBB0]">{state.replace(/_/g, ' ')}</span>
+                <div className="h-2 flex-1 overflow-hidden rounded-full bg-[#1B2C25]">
+                  <div className="h-full rounded-full bg-emerald-500" style={{ width: `${percentage}%` }} />
+                </div>
+                <span className="w-12 text-right font-mono-tabular text-[#DCE8E2]">
+                  {Math.round(percentage)}%
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <p className="mt-1 text-xs text-[#95ABA0]">No probability data was returned.</p>
+      )}
+    </div>
+  );
+}
+
+function TriageList({ title, items }: { title: string; items: string[] }) {
+  return (
+    <div className="rounded-lg border border-[#22372E] bg-[#101B17]/60 p-3">
+      <h4 className="text-xs font-semibold text-[#C5D5CD]">{title}</h4>
+      <ul className="mt-2 space-y-2 text-xs leading-relaxed text-[#AFC3B8]">
+        {items.map((item, index) => (
+          <li key={`${title}-${index}`} className="list-inside list-disc">{item}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+// Shows saved reports and simple trends while keeping the existing dashboard actions.
 export function ClinicalDashboard({
   patient,
   viewerRole = 'patient',
@@ -64,8 +140,8 @@ export function ClinicalDashboard({
   activeSubTab = 'executive',
   onSelectSubTab,
   onOpenSanctuary,
+  onOpenAppointments,
   onOpenCareFocus,
-  onOpenCounsellorLogin,
   onFollowupRequested,
 }: ClinicalDashboardProps) {
   const screening =
@@ -159,120 +235,459 @@ export function ClinicalDashboard({
   }
 
   if (viewerRole === 'patient') {
+    const screeningPayload = recordOf(screening);
+    const rawEnvelope = recordOf(
+      screening.xaiPayload?.rawFlaskResult ??
+        screeningPayload.rawFlaskResult ??
+        screeningPayload.result ??
+        screeningPayload
+    );
+    const rawResult = Object.keys(recordOf(rawEnvelope.result)).length
+      ? recordOf(rawEnvelope.result)
+      : rawEnvelope;
+    const clinicalReport = recordOf(
+      rawResult.clinical_report ??
+        screeningPayload.clinical_report ??
+        screeningPayload.clinicalReport
+    );
+    const perModality = recordOf(
+      rawResult.per_modality ?? screeningPayload.per_modality ?? screeningPayload.perModality
+    );
+    const visionData = recordOf(perModality.vision);
+    const audioData = recordOf(perModality.audio);
+    const textData = recordOf(perModality.text);
+    const textExplainability = recordOf(textData.explainability);
+    const semanticTotals = recordOf(textExplainability.semantic_weight_summary);
+    const rawVisionIndicators = recordOf(visionData.clinical_indicators);
+    const clinicalIndicators = recordOf(clinicalReport.clinical_indicators);
+    const indicatorsByModality = recordOf(clinicalIndicators.by_modality);
+    const textIndicators = recordOf(
+      indicatorsByModality.text ?? textData.clinical_indicators
+    );
+    const steppedCare = recordOf(
+      clinicalReport.stepped_care ??
+        rawResult.stepped_care ??
+        screeningPayload.stepped_care ??
+        screeningPayload.steppedCare
+    );
+    const tier = typeof steppedCare.tier === 'string' ? steppedCare.tier : 'Not available';
+    const visionMetrics = {
+      ...visionData,
+      ...recordOf(screening.visionMetrics),
+      upperFaceTension: numberMetric(
+        screening.visionMetrics?.upperFaceTension ??
+          visionData.upperFaceTension ??
+          rawVisionIndicators.upper_face_tension
+      ),
+      affectiveFlatness: numberMetric(
+        screening.visionMetrics?.affectiveFlatness ??
+          visionData.affectiveFlatness ??
+          rawVisionIndicators.affective_flatness
+      ),
+      psychomotorSlumping: numberMetric(
+        screening.visionMetrics?.psychomotorSlumping ??
+          visionData.psychomotorSlumping ??
+          rawVisionIndicators.psychomotor_slumping
+      ),
+      maskedAffectSignal: numberMetric(
+        screening.visionMetrics?.maskedAffectSignal ??
+          visionData.maskedAffectSignal ??
+          rawVisionIndicators.masked_affect
+      ),
+    } as Partial<VisionMetrics>;
+    const audioMetrics = {
+      ...recordOf(audioData.prosody),
+      ...audioData,
+      ...recordOf(screening.audioMetrics),
+    } as Partial<AudioProsodyMetrics>;
+    const visualCaptured =
+      screening.modalities.some((channel) => channel.toLowerCase().includes('vision')) ||
+      Object.keys(visionData).length > 0 ||
+      Boolean(screening.visionMetrics);
+    const audioCaptured =
+      screening.modalities.some((channel) => channel.toLowerCase().includes('audio')) ||
+      Object.keys(audioData).length > 0 ||
+      Boolean(screening.audioMetrics);
+    const hasAudioFeatures =
+      Object.keys(audioData).length > 0 || Object.keys(recordOf(screening.audioMetrics)).length > 0;
+    const annotatedFace =
+      screening.annotated_face_b64_uri ||
+      (typeof visionData.annotated_face_b64_uri === 'string'
+        ? visionData.annotated_face_b64_uri
+        : null);
+    const expressionProbabilities = recordOf(
+      visionData.expression_probabilities ??
+        visionData.emotion_probabilities ??
+        visionData.probabilities ??
+        recordOf(visionMetrics).expressionProbabilities ??
+        recordOf(visionMetrics).probabilities
+    );
+    const textProbabilities = recordOf(
+      textData.emotion_probabilities ?? textData.probabilities
+    );
+    const emotionNames = ['frustrated', 'normal', 'happy', 'sad', 'angry', 'anxious'];
+    const probabilityAliases: Record<string, string[]> = {
+      frustrated: ['frustration'],
+      normal: ['neutral', 'calm'],
+      happy: ['happiness', 'joy'],
+      sad: ['sadness'],
+      angry: ['anger'],
+      anxious: ['anxiety', 'fear', 'fearful'],
+    };
+    const probabilityFor = (source: Record<string, unknown>, state: string) => {
+      const candidates = [state, ...(probabilityAliases[state] || [])];
+      for (const key of candidates) {
+        const value = source[key];
+        if (typeof value === 'number' && Number.isFinite(value)) return value;
+      }
+      return 0;
+    };
+    const textDistributionAvailable = Object.keys(textProbabilities).length > 0;
+    const reportEmotionDistribution = textDistributionAvailable
+      ? textProbabilities
+      : screening.fusedDistribution;
+    const reportObservations = Array.isArray(clinicalReport.observations)
+      ? clinicalReport.observations.filter((item): item is string => typeof item === 'string')
+      : [];
+    const protectiveFactorsValue =
+      clinicalReport.protective_factors ?? clinicalReport.protectiveFactors;
+    const protectiveFactors = Array.isArray(protectiveFactorsValue)
+      ? protectiveFactorsValue.filter((item): item is string => typeof item === 'string')
+      : [];
+    const recommendationsValue = clinicalReport.recommendations;
+    const recommendations = [
+      ...(typeof steppedCare.summary === 'string' && steppedCare.summary
+        ? [steppedCare.summary]
+        : []),
+      ...(Array.isArray(recommendationsValue)
+        ? recommendationsValue.filter((item): item is string => typeof item === 'string')
+        : []),
+      ...screening.ragRecommendations.filter((item) => typeof item === 'string'),
+    ];
+    const crossModalScore =
+      typeof clinicalReport.cross_modal_congruence === 'number'
+        ? clinicalReport.cross_modal_congruence
+        : screening.audio_visual_similarity?.cross_modal_congruence;
+    const visionConfidence =
+      visionData.confidence ??
+      visionData.emotion_confidence ??
+      recordOf(visionMetrics).confidence ??
+      recordOf(visionMetrics).emotion_confidence;
+    const textIndicatorsList = Object.entries(textIndicators).filter(
+      ([, value]) => typeof value === 'number' && Number.isFinite(value)
+    );
+    const explainabilityWords = Array.isArray(textExplainability.words)
+      ? textExplainability.words.filter(
+          (word): word is Record<string, unknown> =>
+            Boolean(word) && typeof word === 'object' && !Array.isArray(word)
+        )
+      : [];
+    const semanticTotal = (primary: string, fallback: string) => {
+      const value = textExplainability[primary] ?? semanticTotals[fallback];
+      return typeof value === 'number' && Number.isFinite(value) ? value : null;
+    };
+    const totalPositiveWeight = semanticTotal(
+      'total_positive_weight',
+      'total_positive_support_weight'
+    );
+    const totalNegativeWeight = semanticTotal(
+      'total_negative_weight',
+      'total_negative_dampening_weight'
+    );
+    const netSemanticWeight = semanticTotal(
+      'net_semantic_weight',
+      'net_semantic_distress_weight'
+    );
+    const auValue =
+      visionData.aus ??
+      visionData.facial_action_units ??
+      visionData.detected_aus ??
+      visionData.au ??
+      visionMetrics.aus;
+    const auEntries = Array.isArray(auValue)
+      ? auValue
+          .map((item, index) => {
+            const au = recordOf(item);
+            const label = [au.au ?? au.code ?? `AU ${index + 1}`, au.label]
+              .filter((value) => typeof value === 'string')
+              .join(' · ');
+            return [label, au.activation ?? au.score ?? au.value] as [string, unknown];
+          })
+          .filter(([, value]) => typeof value === 'number' || typeof value === 'string')
+      : Object.entries(recordOf(auValue));
+    const quote = screening.textInput.trim() || screening.transcript?.trim() || '';
+    const recordedAt = new Date(screening.createdAt);
+    const recordedLabel = Number.isNaN(recordedAt.getTime())
+      ? 'Timestamp unavailable'
+      : recordedAt.toLocaleString();
     const fusedEntries = Object.entries(screening.fusedDistribution || {}).sort((a, b) => b[1] - a[1]);
-    const topState = fusedEntries[0]?.[0];
-    const recordedAt = screening.createdAt ? new Date(screening.createdAt) : null;
-    const recordedLabel =
-      recordedAt && !Number.isNaN(recordedAt.getTime()) ? recordedAt.toLocaleString() : 'recently';
-    const visionEntries = Object.entries(screening.visionMetrics || {}).filter(
-      ([, v]) => v !== null && typeof v !== 'object'
-    ) as [string, number | string][];
-    const audioEntries = Object.entries(screening.audioMetrics || {}).filter(
-      ([, v]) => v !== null && typeof v !== 'object'
-    ) as [string, number | string][];
-    const observationReport =
-      (screening as any).observationReport || (screening as any).observation_report || null;
-    const printableReport =
-      (screening as any).printableReport || (screening as any).printable_report || null;
-    const reportText = printableReport || observationReport;
+    const topState = fusedEntries[0]?.[0] || 'unavailable';
     return (
       <section className="space-y-5 rounded-2xl border border-[#1F322A] bg-[#101B17]/92 p-6 sm:p-8">
-        <div>
-          <p className="text-xs font-medium text-emerald-300">Your check-in · {recordedLabel}</p>
-          <h2 className="mt-1 text-xl font-semibold text-[#F0F7F4]">Your full check-in report</h2>
-          <p className="mt-2 text-sm leading-relaxed text-[#B7C9C0]">
-            {getStudentReflection(topState)} These are limited, automated observations—not a diagnosis or a measure of who you are.
-          </p>
-          <p className="mt-2 text-xs text-[#95ABA0]">
-            Report reference: <span className="font-mono">{screening.reportId ?? screening.id}</span> · Risk level{' '}
-            {screening.riskLevel}/8 ({screening.riskLabel}) · Channels: {screening.modalities.join(', ')}
-          </p>
-        </div>
+        <header className="space-y-3 border-b border-[#1F322A] pb-5">
+          <div>
+            <p className="text-xs font-medium text-emerald-300">
+              MindCare · Behavioral Observation &amp; Triage Summary
+            </p>
+            <h2 className="mt-1 text-xl font-semibold text-[#F0F7F4]">Your check-in report</h2>
+            <p className="mt-2 text-sm leading-relaxed text-[#B7C9C0]">
+              {getStudentReflection(topState)} This report contains limited, non-diagnostic behavioral observations and is not a medical assessment.
+            </p>
+          </div>
+          <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            {[
+              ['Report reference', screening.reportId ?? screening.id],
+              ['Recorded', recordedLabel],
+              ['Student identifier', patient.numericId ? `#${patient.numericId}` : screening.patientId || patient.id],
+              ['Channels analyzed', screening.modalities.length ? screening.modalities.join(' · ') : 'Not available'],
+              ['Behavioral indicator level', `Risk level ${screening.riskLevel}/8 · ${screening.riskLabel}`],
+              ['Cross-modal congruence', typeof crossModalScore === 'number' ? `${Math.round(Math.max(0, Math.min(1, crossModalScore)) * 100)}%` : 'Not available'],
+              ['Stepped-care tier', tier],
+              ['Language', screening.xaiPayload.languageDetected || 'Not detected'],
+            ].map(([label, value]) => (
+              <div key={label} className="rounded-lg border border-[#22372E] bg-[#0B1410]/70 p-3">
+                <dt className="text-[11px] text-[#8FA69A]">{label}</dt>
+                <dd className="mt-1 break-words text-xs font-medium text-[#E1ECE6]">{value}</dd>
+              </div>
+            ))}
+          </dl>
+        </header>
 
-        {fusedEntries.length > 0 && (
-          <div className="rounded-xl border border-[#22372E] bg-[#0B1410]/70 p-4">
-            <p className="text-xs font-semibold text-[#C5D5CD]">Emotion probability distribution</p>
-            <div className="mt-3 space-y-2">
-              {fusedEntries.map(([state, prob]) => (
-                <div key={state} className="flex items-center gap-3 text-xs">
-                  <span className="w-24 shrink-0 capitalize text-[#A5BBB0]">{state}</span>
-                  <div className="h-2 flex-1 overflow-hidden rounded-full bg-[#1B2C25]">
-                    <div
-                      className="h-full rounded-full bg-emerald-500"
-                      style={{ width: `${Math.round(Number(prob) * 100)}%` }}
+        <section className="space-y-3">
+          <h3 className="text-sm font-semibold text-[#E6EFEA]">Multimodal telemetry</h3>
+          <div className="grid gap-4 lg:grid-cols-2">
+            <div className="rounded-xl border border-[#22372E] bg-[#0B1410]/70 p-4 space-y-3">
+              <div>
+                <h4 className="text-xs font-semibold text-[#C5D5CD]">Facial &amp; visual landmarks / Action Units</h4>
+                <p className="mt-1 text-[11px] text-[#8FA69A]">
+                  Visual indicators are descriptive cues, not diagnoses.
+                </p>
+              </div>
+              {visualCaptured ? (
+                <>
+                  {annotatedFace && (
+                    <img
+                      src={annotatedFace}
+                      alt="Annotated visual landmarks captured during this check-in"
+                      className="max-h-56 w-full rounded-lg border border-[#22372E] object-contain bg-[#08100D]"
+                      referrerPolicy="no-referrer"
                     />
-                  </div>
-                  <span className="w-12 text-right font-mono-tabular text-[#DCE8E2]">
-                    {Math.round(Number(prob) * 100)}%
-                  </span>
-                </div>
-              ))}
+                  )}
+                  <FacialLandmarkMapSvg screening={screening} metrics={visionMetrics} />
+                  <p className="text-[11px] text-[#95ABA0]">
+                    {annotatedFace
+                      ? 'Captured visual overlay with a summary landmark/AU map.'
+                      : 'Summary-derived landmark/AU visualization; raw facial coordinates were not included in this report.'}
+                    {' '}Detection confidence: {
+                        typeof visionConfidence === 'number'
+                          ? `${Math.round(Math.max(0, Math.min(1, visionConfidence <= 1 ? visionConfidence : visionConfidence / 100)) * 100)}%`
+                        : 'not available'
+                    }.
+                  </p>
+                  {auEntries.length > 0 && (
+                    <div>
+                      <p className="text-[11px] font-semibold text-[#AFC3B8]">Detected Action Units</p>
+                      <dl className="mt-2 grid grid-cols-2 gap-2">
+                        {auEntries.map(([name, value]) => (
+                          <div key={name} className="rounded-md border border-[#22372E] px-2.5 py-2 text-[11px]">
+                            <dt className="text-[#8FA69A]">{name.replace(/_/g, ' ')}</dt>
+                            <dd className="mt-0.5 font-mono-tabular text-[#DCE8E2]">{formatMetric(value)}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                    </div>
+                  )}
+                  {Object.keys(expressionProbabilities).length > 0 && (
+                    <ProbabilityBars title="Expression probabilities" values={expressionProbabilities} />
+                  )}
+                </>
+              ) : (
+                <p className="rounded-lg border border-dashed border-[#2A4238] p-4 text-xs text-[#95ABA0]">
+                  Visual channel was not captured for this check-in.
+                </p>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-[#22372E] bg-[#0B1410]/70 p-4 space-y-3">
+              <div>
+                <h4 className="text-xs font-semibold text-[#C5D5CD]">Audio prosody &amp; acoustic features</h4>
+                <p className="mt-1 text-[11px] text-[#8FA69A]">
+                  Summary-derived acoustic visualization; it is not a raw audio waveform.
+                </p>
+              </div>
+              {hasAudioFeatures ? (
+                <>
+                  <AudioMelSpectrogramSvg screening={screening} metrics={audioMetrics} />
+                  <dl className="grid grid-cols-2 gap-2">
+                    {Object.entries(audioMetrics)
+                      .filter(([, value]) => typeof value === 'number' && Number.isFinite(value))
+                      .slice(0, 8)
+                      .map(([key, value]) => (
+                        <div key={key} className="rounded-md border border-[#22372E] px-2.5 py-2 text-[11px]">
+                          <dt className="capitalize text-[#8FA69A]">{key.replace(/_/g, ' ')}</dt>
+                          <dd className="mt-0.5 font-mono-tabular text-[#DCE8E2]">{formatMetric(value)}</dd>
+                        </div>
+                      ))}
+                  </dl>
+                </>
+              ) : (
+                <p className="rounded-lg border border-dashed border-[#2A4238] p-4 text-xs text-[#95ABA0]">
+                  {audioCaptured
+                    ? 'Audio was selected, but no usable prosody metrics or acoustic features were returned.'
+                    : 'Audio was not captured; this check-in contains no audio channel.'}
+                </p>
+              )}
             </div>
           </div>
-        )}
+        </section>
 
-        {(visionEntries.length > 0 || audioEntries.length > 0) && (
-          <div className="grid gap-4 sm:grid-cols-2">
-            {visionEntries.length > 0 && (
-              <div className="rounded-xl border border-[#22372E] bg-[#0B1410]/70 p-4">
-                <p className="text-xs font-semibold text-[#C5D5CD]">Facial &amp; visual indicators (AUs)</p>
-                <dl className="mt-2 space-y-1 text-xs">
-                  {visionEntries.map(([k, v]) => (
-                    <div key={k} className="flex justify-between gap-2">
-                      <dt className="text-[#95ABA0] capitalize">{k.replace(/_/g, ' ')}</dt>
-                      <dd className="font-mono-tabular text-[#DCE8E2]">
-                        {typeof v === 'number' ? v.toFixed(2) : String(v)}
-                      </dd>
-                    </div>
-                  ))}
-                </dl>
+        <section className="rounded-xl border border-[#22372E] bg-[#0B1410]/70 p-4 space-y-4">
+          <div>
+            <h3 className="text-sm font-semibold text-[#E6EFEA]">Text &amp; bilingual sentiment indicators</h3>
+            <p className="mt-1 text-[11px] text-[#95ABA0]">
+              {textDistributionAvailable
+                ? 'Text-channel emotion probabilities returned by the analysis.'
+                : 'Text-channel probabilities were unavailable; the available fused distribution is shown instead.'}
+            </p>
+          </div>
+          <ProbabilityBars
+            title={textDistributionAvailable ? 'Text emotion probability distribution' : 'Available check-in emotion distribution'}
+            values={reportEmotionDistribution}
+            states={emotionNames}
+            probabilityFor={probabilityFor}
+          />
+          <div>
+            <p className="text-[11px] font-semibold text-[#AFC3B8]">Key linguistic indicators</p>
+            {textIndicatorsList.length ? (
+              <dl className="mt-2 grid gap-2 sm:grid-cols-2">
+                {textIndicatorsList.map(([key, value]) => (
+                  <div key={key} className="rounded-md border border-[#22372E] px-2.5 py-2 text-[11px]">
+                    <dt className="capitalize text-[#8FA69A]">{key.replace(/_/g, ' ')}</dt>
+                    <dd className="mt-0.5 font-mono-tabular text-[#DCE8E2]">{formatMetric(value)}</dd>
+                  </div>
+                ))}
+              </dl>
+            ) : (
+              <p className="mt-1 text-xs text-[#95ABA0]">No structured linguistic indicators were returned.</p>
+            )}
+          </div>
+          {(explainabilityWords.length > 0 ||
+            totalPositiveWeight !== null ||
+            totalNegativeWeight !== null ||
+            netSemanticWeight !== null) && (
+            <section className="space-y-3 rounded-lg border border-[#22372E] bg-[#101B17]/55 p-3">
+              <div>
+                <h4 className="text-xs font-semibold text-[#DCE8E2]">
+                  Word-Level Semantic Explainability (XAI)
+                </h4>
+                <p className="mt-1 text-[11px] text-[#95ABA0]">
+                  Model-based standalone word scores and contextual contribution deltas; these are descriptive indicators, not diagnoses.
+                </p>
               </div>
-            )}
-            {audioEntries.length > 0 && (
-              <div className="rounded-xl border border-[#22372E] bg-[#0B1410]/70 p-4">
-                <p className="text-xs font-semibold text-[#C5D5CD]">Voice &amp; prosody summary</p>
-                <dl className="mt-2 space-y-1 text-xs">
-                  {audioEntries.map(([k, v]) => (
-                    <div key={k} className="flex justify-between gap-2">
-                      <dt className="text-[#95ABA0] capitalize">{k.replace(/_/g, ' ')}</dt>
-                      <dd className="font-mono-tabular text-[#DCE8E2]">
-                        {typeof v === 'number' ? v.toFixed(2) : String(v)}
-                      </dd>
-                    </div>
-                  ))}
-                </dl>
-              </div>
-            )}
-          </div>
-        )}
+              {explainabilityWords.length > 0 ? (
+                <div className="space-y-2">
+                  {explainabilityWords.map((word, index) => {
+                    const contribution = numberMetric(
+                      word.contextual_delta ?? word.delta_target_class ?? word.delta_distress
+                    ) ?? 0;
+                    const wordProbabilities = recordOf(word.probabilities);
+                    return (
+                      <details
+                        key={`${String(word.word ?? 'word')}-${index}`}
+                        className="rounded-lg border border-[#2A4036] bg-[#0B1410]/70 p-2.5"
+                      >
+                        <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2">
+                          <span className="rounded-full border border-[#385344] bg-[#15251D] px-2.5 py-1 text-xs font-medium text-[#E1ECE6]">
+                            {String(word.word ?? 'word')}
+                          </span>
+                          <span
+                            className={`rounded-full px-2 py-1 font-mono-tabular text-[11px] ${
+                              contribution >= 0
+                                ? 'bg-rose-950/60 text-rose-200'
+                                : 'bg-emerald-950/60 text-emerald-200'
+                            }`}
+                          >
+                            {contribution >= 0 ? '+' : ''}{contribution.toFixed(4)} contextual
+                          </span>
+                        </summary>
+                        <dl className="mt-2 grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+                          {emotionNames.map((emotion) => {
+                            const probability = numberMetric(wordProbabilities[emotion]);
+                            return (
+                              <div key={emotion} className="rounded border border-[#22372E] px-2 py-1.5 text-[10px]">
+                                <dt className="capitalize text-[#8FA69A]">{emotion}</dt>
+                                <dd className="font-mono-tabular text-[#DCE8E2]">
+                                  {probability === undefined ? '—' : `${(probability * 100).toFixed(1)}%`}
+                                </dd>
+                              </div>
+                            );
+                          })}
+                        </dl>
+                      </details>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="text-xs text-[#95ABA0]">Word-level attribution details were not returned.</p>
+              )}
+              <dl className="grid gap-2 sm:grid-cols-3">
+                {[
+                  ['Total Distress Support Weight', totalPositiveWeight],
+                  ['Total Normalizing Weight', totalNegativeWeight],
+                  ['Net Semantic Weight', netSemanticWeight],
+                ].map(([label, value]) => (
+                  <div key={String(label)} className="rounded-md border border-[#2A4036] px-2.5 py-2 text-[11px]">
+                    <dt className="text-[#8FA69A]">{label}</dt>
+                    <dd className="mt-0.5 font-mono-tabular text-[#DCE8E2]">
+                      {typeof value === 'number' ? value.toFixed(4) : 'Not available'}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </section>
+          )}
+          {quote && (
+            <blockquote className="border-l-2 border-emerald-500/60 pl-3 text-xs italic leading-relaxed text-[#B7C9C0]">
+              “{quote}”
+            </blockquote>
+          )}
+        </section>
 
-        {(screening.feedbackSummary || screening.transcript || screening.textInput) && (
-          <div className="rounded-xl border border-[#22372E] bg-[#0B1410]/70 p-4 space-y-1.5">
-            <p className="text-xs font-semibold text-[#C5D5CD]">Text &amp; reflection summary</p>
-            {screening.feedbackSummary && (
-              <p className="text-xs text-[#B7C9C0]">{screening.feedbackSummary}</p>
-            )}
-            {screening.transcript && (
-              <p className="text-xs text-[#95ABA0]">
-                <span className="font-medium">What you shared:</span> {screening.transcript}
-              </p>
-            )}
-            {!screening.transcript && screening.textInput && (
-              <p className="text-xs text-[#95ABA0]">
-                <span className="font-medium">What you wrote:</span> {screening.textInput}
-              </p>
-            )}
+        <section className="rounded-xl border border-[#22372E] bg-[#0B1410]/70 p-4 space-y-4">
+          <div>
+            <h3 className="text-sm font-semibold text-[#E6EFEA]">Counsellor triage &amp; recommended next steps</h3>
+            <p className="mt-1 text-[11px] text-[#95ABA0]">
+              Structured observations for supportive follow-up only; this report does not assign a diagnosis.
+            </p>
           </div>
-        )}
-
-        {reportText && (
-          <div className="rounded-xl border border-[#22372E] bg-[#0B1410]/70 p-4">
-            <p className="text-xs font-semibold text-[#C5D5CD]">Clinical observation report</p>
-            <pre className="mt-2 whitespace-pre-wrap font-sans text-xs text-[#B7C9C0]">
-              {typeof reportText === 'string' ? reportText : JSON.stringify(reportText, null, 2)}
-            </pre>
+          <div className="grid gap-4 md:grid-cols-3">
+            <TriageList
+              title="Observed indicators"
+              items={reportObservations.length ? reportObservations : [screening.feedbackSummary]}
+            />
+            <TriageList
+              title="Protective factors"
+              items={protectiveFactors.length
+                ? protectiveFactors
+                : ['No explicit protective-factor data was captured; explore trusted supports and existing coping resources together.']}
+            />
+            <TriageList
+              title="Recommended next steps"
+              items={recommendations.length
+                ? recommendations
+                : ['Consider a supportive conversation with a trusted person or campus counsellor if concerns persist or worsen.']}
+            />
           </div>
-        )}
+          {onOpenAppointments && (
+            <button
+              type="button"
+              onClick={onOpenAppointments}
+              className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500"
+            >
+              Open campus counsellor appointment options
+            </button>
+          )}
+        </section>
 
         <label htmlFor="screening-select" className="block text-xs font-medium text-[#A5BBB0]">
           Earlier check-ins
@@ -292,15 +707,6 @@ export function ClinicalDashboard({
         <p className="text-xs leading-relaxed text-[#95ABA0]">
           If anything here feels difficult, consider talking with someone you trust or requesting a private check-in with your counsellor.
         </p>
-        {onFollowupRequested && (
-          <button
-            type="button"
-            onClick={() => void onFollowupRequested()}
-            className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-500"
-          >
-            Refresh my check-ins
-          </button>
-        )}
       </section>
     );
   }
@@ -384,7 +790,10 @@ export function ClinicalDashboard({
     try {
       const res = await fetch(`/api/patients/${patient.id}/request-followup`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
         body: JSON.stringify({
           screeningId: screening.id,
           note: sr?.stressor_tag
@@ -1360,6 +1769,7 @@ export function ClinicalDashboard({
           </div>
 
           {/* Counsellor Clinical Review Notes & Sign-Off Block */}
+          {viewerRole === 'counsellor' && (
           <div className="border border-[#243A31] print:border-slate-400 bg-[#0B1410]/75 print:bg-white rounded-xl p-5 space-y-4 print-avoid-break">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1F322A] print:border-slate-200 pb-3">
               <div className="flex items-center gap-2">
@@ -1368,21 +1778,9 @@ export function ClinicalDashboard({
                   Counsellor Clinical Review Notes &amp; Sign-Off
                 </h3>
               </div>
-              <div className="flex items-center gap-2">
-                <span className="text-[11px] text-[#95ABA0] print:text-slate-600">
-                  AI behavioral telemetry requires human clinician interpretation
-                </span>
-                {!authToken && onOpenCounsellorLogin && (
-                  <button
-                    type="button"
-                    onClick={onOpenCounsellorLogin}
-                    className="px-2.5 py-1 rounded-md border border-emerald-500/45 bg-emerald-950/60 text-[11px] font-medium text-emerald-200 hover:bg-emerald-900/60 inline-flex items-center gap-1 no-print"
-                  >
-                    <Lock className="w-3 h-3" />
-                    Staff Sign-In
-                  </button>
-                )}
-              </div>
+              <span className="text-[11px] text-[#95ABA0] print:text-slate-600">
+                Behavioral observations require human counsellor interpretation.
+              </span>
             </div>
 
             <div className="grid sm:grid-cols-2 gap-4">
@@ -1473,6 +1871,7 @@ export function ClinicalDashboard({
               </div>
             </div>
           </div>
+          )}
 
           <p className="text-[11px] text-[#839A8F] print:text-slate-500 border-t border-[#1F322A] print:border-slate-200 pt-4">
             Clinical Disclaimer: MindCare generates behavioral observations for student wellness and counsellor triage. It does not issue medical diagnoses or replace emergency psychiatric care. Pakistan 24/7 Support: Umang 0317-4288665 · Rozan 0304-111-1741.

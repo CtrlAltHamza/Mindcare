@@ -802,7 +802,7 @@ def generate_gemini_answer(
 
     api_key = os.environ.get("GEMINI_API_KEY", "")
     if not api_key:
-        # Offline-first: no hosted key configured -> grounded extractive synthesis.
+        logger.info("GEMINI_API_KEY is unset; using local extractive RAG answer.")
         return synthesize_extractive_answer(question, passages)
 
     try:

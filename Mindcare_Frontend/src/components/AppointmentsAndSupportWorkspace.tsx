@@ -1,25 +1,22 @@
 import React, { useState } from 'react';
 import {
   Activity,
-  Check,
   FileBarChart2,
   HeartHandshake,
-  Lock,
   MessageSquareHeart,
   PhoneCall,
   Pill,
-  Plus,
   ShieldAlert,
   Stethoscope,
   UserCheck,
 } from 'lucide-react';
 import { AssessmentSuite } from './AssessmentSuite';
-import { ClinicalAssistantView } from './ClinicalAssistantView';
 import { CounsellorPortal } from './CounsellorPortal';
 import { MyAppointmentsView } from './MyAppointmentsView';
 import { RequireCounsellorRole } from './RoleGate';
 import { SupportChatView } from './SupportChatView';
 import { AssessmentTrendChart } from './SvgCharts';
+import { fetchFlask } from '../utils/apiConfig';
 import type {
   AssessmentRecord,
   AuthSession,
@@ -73,71 +70,49 @@ export function AppointmentsAndSupportWorkspace({
   onSelectSubTab,
   onTriggerCrisisModal,
 }: AppointmentsAndSupportWorkspaceProps) {
-  const [chatMode, setChatMode] = useState<'patient' | 'clinical_rag'>(
-    authSession.role === 'counsellor' ? 'clinical_rag' : 'patient'
-  );
-  const [medName, setMedName] = useState('');
-  const [medDosage, setMedDosage] = useState('');
-  const [medSchedule, setMedSchedule] = useState('');
-  const [medNotes, setMedNotes] = useState('');
   const [sideNoteByMed, setSideNoteByMed] = useState<Record<string, string>>({});
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [followupBusy, setFollowupBusy] = useState(false);
   const [followupSent, setFollowupSent] = useState(false);
 
   const handleLinkCounsellor = async (counsellorId: string) => {
-    await fetch(`/api/patients/${patient.id}/link-counsellor`, {
+    const res = await fetchFlask(`/api/patients/${patient.id}/link-counsellor`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(authSession.token ? { Authorization: `Bearer ${authSession.token}` } : {}),
+      },
       body: JSON.stringify({ counsellorId }),
     });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setStatusBanner(data.error || 'Could not update counsellor link.');
+      return;
+    }
     setStatusBanner('Counsellor care link updated.');
     await onRefreshWorkspace();
   };
 
-  const handleAddMedication = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!medName.trim() || !medDosage.trim() || !medSchedule.trim()) return;
-    await fetch('/api/medications', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        patientId: patient.id,
-        name: medName,
-        dosage: medDosage,
-        schedule: medSchedule,
-        prescriberNotes: medNotes,
-      }),
-    });
-    setMedName('');
-    setMedDosage('');
-    setMedSchedule('');
-    setMedNotes('');
-    setStatusBanner('Medication schedule added and shared with your linked counsellor.');
-    await onRefreshWorkspace();
-  };
-
   const handleLogDose = async (medId: string, status: 'taken' | 'skipped') => {
-    await fetch(`/api/medications/${medId}/log`, {
+    const res = await fetchFlask(`/api/medications/${medId}/log`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(authSession.token ? { Authorization: `Bearer ${authSession.token}` } : {}),
+      },
       body: JSON.stringify({
         patientId: patient.id,
         status,
         sideEffectNote: sideNoteByMed[medId] || '',
       }),
     });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setStatusBanner(data.error || 'Could not save medication adherence log.');
+      return;
+    }
     setSideNoteByMed((prev) => ({ ...prev, [medId]: '' }));
     setStatusBanner(`Dose logged as ${status}.`);
-    await onRefreshWorkspace();
-  };
-
-  const handleToggleMilestone = async (planId: string, milestoneId: string) => {
-    await fetch(`/api/therapy-plans/${planId}/milestone`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ milestoneId }),
-    });
     await onRefreshWorkspace();
   };
 
@@ -147,7 +122,10 @@ export function AppointmentsAndSupportWorkspace({
     try {
       const res = await fetch(`/api/patients/${patient.id}/request-followup`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authSession.token ? { Authorization: `Bearer ${authSession.token}` } : {}),
+        },
         body: JSON.stringify({
           screeningId: screenings[0]?.id || null,
           note: 'Voluntary campus counsellor follow-up requested from Crisis Helplines view',
@@ -167,6 +145,42 @@ export function AppointmentsAndSupportWorkspace({
   if (activeSubTab === 'book_counsellor') {
     return (
       <div className="space-y-6">
+        {screenings.length > 0 && (
+          <section className="rounded-2xl border border-[#1F322A] bg-[#101B17]/92 p-5 space-y-3">
+            <div>
+              <h2 className="text-sm font-semibold text-[#F0F7F4]">Your Screening Reports</h2>
+              <p className="mt-1 text-xs text-[#95ABA0]">
+                Reports remain available here whenever you want to review a check-in.
+              </p>
+            </div>
+            <div className="space-y-2">
+              {screenings.slice(0, 3).map((screening) => {
+                const reportId = screening.reportId ?? screening.id;
+                return (
+                  <div
+                    key={reportId}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#22372E] bg-[#0B1410]/70 px-3 py-2.5"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-medium text-[#DCE8E2]">
+                        {new Date(screening.createdAt).toLocaleString()}
+                      </p>
+                      <p className="truncate text-[11px] text-[#839A8F]">Reference: {reportId}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onInspectReport(patient.id, reportId)}
+                      className="rounded-lg border border-[#2A493A] bg-[#14221C] px-3 py-1.5 text-xs font-medium text-emerald-300 hover:bg-[#1A2D25]"
+                    >
+                      View Report
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
         {statusBanner && (
           <div className="bg-emerald-950/60 border border-emerald-700/60 text-emerald-100 rounded-xl px-4 py-2.5 text-xs font-medium flex items-center justify-between">
             <span>{statusBanner}</span>
@@ -180,6 +194,7 @@ export function AppointmentsAndSupportWorkspace({
           patient={patient}
           counsellors={counsellors}
           assignedCounsellor={assignedCounsellor}
+          authToken={authSession.token}
           onRefreshWorkspace={onRefreshWorkspace}
         />
 
@@ -304,50 +319,6 @@ export function AppointmentsAndSupportWorkspace({
               )}
             </div>
 
-            <form onSubmit={handleAddMedication} className="border-t border-[#1F322A] pt-4 space-y-2.5">
-              <p className="text-xs font-semibold text-[#C5D5CD]">Add Clinician-Prescribed Medication</p>
-              <div className="grid sm:grid-cols-3 gap-2">
-                <input
-                  type="text"
-                  required
-                  value={medName}
-                  onChange={(e) => setMedName(e.target.value)}
-                  placeholder="Medication name"
-                  className="rounded-lg border border-[#243A31] bg-[#0B1410] px-3 py-2 text-xs text-[#E6EFEA] placeholder:text-[#6B8276] focus:outline-none focus:border-emerald-500/60"
-                />
-                <input
-                  type="text"
-                  required
-                  value={medDosage}
-                  onChange={(e) => setMedDosage(e.target.value)}
-                  placeholder="Dosage (e.g. 10 mg)"
-                  className="rounded-lg border border-[#243A31] bg-[#0B1410] px-3 py-2 text-xs text-[#E6EFEA] placeholder:text-[#6B8276] focus:outline-none focus:border-emerald-500/60"
-                />
-                <input
-                  type="text"
-                  required
-                  value={medSchedule}
-                  onChange={(e) => setMedSchedule(e.target.value)}
-                  placeholder="Schedule (e.g. 8:00 AM)"
-                  className="rounded-lg border border-[#243A31] bg-[#0B1410] px-3 py-2 text-xs text-[#E6EFEA] placeholder:text-[#6B8276] focus:outline-none focus:border-emerald-500/60"
-                />
-              </div>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={medNotes}
-                  onChange={(e) => setMedNotes(e.target.value)}
-                  placeholder="Prescriber instructions / monitoring notes..."
-                  className="flex-1 rounded-lg border border-[#243A31] bg-[#0B1410] px-3 py-2 text-xs text-[#E6EFEA] placeholder:text-[#6B8276] focus:outline-none focus:border-emerald-500/60"
-                />
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors"
-                >
-                  <Plus className="w-3.5 h-3.5" /> Add
-                </button>
-              </div>
-            </form>
           </div>
 
           <div className="lg:col-span-6 bg-[#101B17]/92 backdrop-blur-md border border-[#1F322A] rounded-2xl p-6 space-y-4">
@@ -380,23 +351,21 @@ export function AppointmentsAndSupportWorkspace({
                       <p className="text-xs text-[#B7C9C0]">{plan.goals}</p>
                       <div className="space-y-1.5 pt-1">
                         {plan.milestones.map((ms) => (
-                          <button
+                          <div
                             key={ms.id}
-                            type="button"
-                            onClick={() => handleToggleMilestone(plan.id, ms.id)}
-                            className="w-full flex items-center gap-2.5 text-left text-xs py-1 hover:text-emerald-300 transition-colors"
+                            className="w-full flex items-center gap-2.5 text-left text-xs py-1"
                           >
                             <span
                               className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
                                 ms.done ? 'bg-emerald-600 border-emerald-500 text-white' : 'border-[#2D473C] bg-[#101B17]'
                               }`}
                             >
-                              {ms.done && <Check className="w-3 h-3" />}
+                              {ms.done && '✓'}
                             </span>
                             <span className={ms.done ? 'line-through text-[#6B8276]' : 'text-[#DCE8E2]'}>
                               {ms.text}
                             </span>
-                          </button>
+                          </div>
                         ))}
                       </div>
                     </div>
@@ -486,7 +455,7 @@ export function AppointmentsAndSupportWorkspace({
     );
   }
 
-  // 3. OFFLINE CLINICAL REFERENCE CHAT (Patient Support Companion + Protected Counsellor RAG Assistant)
+  // 3. PRIVATE STUDENT SUPPORT CHAT
   if (activeSubTab === 'clinical_chat') {
     return (
       <div className="space-y-5">
@@ -494,65 +463,30 @@ export function AppointmentsAndSupportWorkspace({
           <div>
             <h1 className="text-base font-semibold text-[#F0F7F4] flex items-center gap-2">
               <MessageSquareHeart className="w-4 h-4 text-emerald-400" />
-              Offline Clinical &amp; Support Reference Chat
+              Offline Student Support Chat
             </h1>
             <p className="text-xs text-[#95ABA0]">
-              Switch between compassionate bilingual student support and the staff-protected DSM-5 / PHQ-9 clinical RAG assistant (`POST /api/chat`).
+              A private, bilingual support companion. Clinical reference tools are available only in the counsellor portal.
             </p>
-          </div>
-          <div className="inline-flex rounded-xl border border-[#22372E] bg-[#0B1410] p-1 gap-1">
-            <button
-              type="button"
-              onClick={() => setChatMode('patient')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-                chatMode === 'patient'
-                  ? 'bg-[#1A2D25] text-[#F0F7F4] border border-[#2C473C]'
-                  : 'text-[#95ABA0] hover:text-[#E6EFEA]'
-              }`}
-            >
-              Patient Support Companion
-            </button>
-            <button
-              type="button"
-              onClick={() => setChatMode('clinical_rag')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
-                chatMode === 'clinical_rag'
-                  ? 'bg-[#1A2D25] text-[#F0F7F4] border border-[#2C473C]'
-                  : 'text-[#95ABA0] hover:text-[#E6EFEA]'
-              }`}
-            >
-              <Lock className="w-3 h-3 text-emerald-400" />
-              Counsellor Clinical RAG
-            </button>
           </div>
         </div>
 
-        {chatMode === 'patient' ? (
-          <SupportChatView
-            patient={patient}
-            counsellors={counsellors}
-            assignedCounsellor={assignedCounsellor}
-            chatMessages={chatMessages}
-            onRefreshWorkspace={onRefreshWorkspace}
-            onNavigateCare={(focus) => {
-              if (focus === 'booking') {
-                onSelectSubTab('book_counsellor');
-              } else {
-                onNavigateSanctuaryExercise(focus);
-              }
-            }}
-            onTriggerCrisis={(matches) => onTriggerCrisisModal(matches)}
-          />
-        ) : (
-          <RequireCounsellorRole
-            embedded
-            session={authSession}
-            onAuthenticated={onCounsellorAuthenticated}
-            onReturnToLanding={onReturnFromGuard}
-          >
-            <ClinicalAssistantView authToken={authSession.token} activePatient={patient} />
-          </RequireCounsellorRole>
-        )}
+        <SupportChatView
+          patient={patient}
+          authToken={authSession.token}
+          counsellors={counsellors}
+          assignedCounsellor={assignedCounsellor}
+          chatMessages={chatMessages}
+          onRefreshWorkspace={onRefreshWorkspace}
+          onNavigateCare={(focus) => {
+            if (focus === 'booking') {
+              onSelectSubTab('book_counsellor');
+            } else {
+              onNavigateSanctuaryExercise(focus);
+            }
+          }}
+          onTriggerCrisis={(matches) => onTriggerCrisisModal(matches)}
+        />
       </div>
     );
   }
@@ -655,6 +589,21 @@ export function AppointmentsAndSupportWorkspace({
             </div>
           )}
         </section>
+      </div>
+    );
+  }
+
+  if (authSession.role !== 'counsellor') {
+    return (
+      <div className="rounded-2xl border border-[#1F322A] bg-[#101B17]/92 p-6 text-sm text-[#B7C9C0]">
+        <p>This section is unavailable in the student workspace.</p>
+        <button
+          type="button"
+          onClick={() => onSelectSubTab('book_counsellor')}
+          className="mt-3 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-medium text-white hover:bg-emerald-500"
+        >
+          Open appointments
+        </button>
       </div>
     );
   }

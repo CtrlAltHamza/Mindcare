@@ -1,0 +1,268 @@
+{
+  "generated_on": "2026-12-04",
+  "safety_framing": "All analysis values are descriptive behavioral indicators for counsellor triage and are not clinical diagnoses.",
+  "fast_tests": {
+    "command": "python -m pytest -m \"not slow\" --junitxml=report_artifacts/pytest-fast.xml",
+    "result": "PASS",
+    "collected": 408,
+    "selected": 324,
+    "passed": 324,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "deselected_slow": 84,
+    "warnings": 11,
+    "duration_seconds": 96.83,
+    "by_module": {
+      "tests.test_api_auth_and_portal": 58,
+      "tests.test_api_contracts": 6,
+      "tests.test_architecture_services": 7,
+      "tests.test_audio_pipeline": 4,
+      "tests.test_backend_oop": 3,
+      "tests.test_emotion_modules": 32,
+      "tests.test_fusion_and_triage": 19,
+      "tests.test_governance": 4,
+      "tests.test_image": 27,
+      "tests.test_image_emotion_model_normalization": 1,
+      "tests.test_ml_core": 6,
+      "tests.test_model_paths_and_lfs": 2,
+      "tests.test_mood_history": 4,
+      "tests.test_neutral_baseline": 6,
+      "tests.test_rag_fetch": 9,
+      "tests.test_rag_retrieval": 6,
+      "tests.test_safety_casestudy": 8,
+      "tests.test_semantic_video_tuning": 72,
+      "tests.test_text_and_urdu_pipeline": 4,
+      "tests.test_tools": 5,
+      "tests.test_triage_agent": 2,
+      "tests.test_video_emotion": 19,
+      "tests.test_vision_data": 1,
+      "tests.test_vision_evaluation": 2,
+      "tests.test_vision_pipeline": 3,
+      "tests.test_web_patches": 5,
+      "eval.tests.test_eval": 9
+    }
+  },
+  "http_benchmark": {
+    "script": "report_artifacts/benchmark_test_client.py",
+    "client": "Flask app.test_client()",
+    "date": "2026-12-04",
+    "samples_per_endpoint": 30,
+    "warmup_requests_per_endpoint": 3,
+    "p95_method": "Sorted sample at floor(0.95 * (n - 1)).",
+    "adapter_mode": "Deterministic model, fusion, and RAG adapters; synthetic request content; temporary isolated portal database and upload directory.",
+    "interpretation": "Measures Flask HTTP/request validation/orchestration and temporary-storage overhead only; it is not production inference latency, model throughput, or a hardware performance claim.",
+    "production_data_modified": false,
+    "endpoints": {
+      "health": {
+        "method": "GET",
+        "path": "/api/v1/health",
+        "samples": 30,
+        "warmup_requests": 3,
+        "status": "PASS",
+        "average_latency_ms": 0.349,
+        "p95_latency_ms": 0.426
+      },
+      "text": {
+        "method": "POST",
+        "path": "/api/v1/predict",
+        "samples": 30,
+        "warmup_requests": 3,
+        "status": "PASS",
+        "average_latency_ms": 0.461,
+        "p95_latency_ms": 0.585
+      },
+      "audio": {
+        "method": "POST",
+        "path": "/api/v1/audio/analyze",
+        "samples": 30,
+        "warmup_requests": 3,
+        "status": "PASS",
+        "average_latency_ms": 10.059,
+        "p95_latency_ms": 12.434
+      },
+      "vision": {
+        "method": "POST",
+        "path": "/api/v1/image/predict",
+        "samples": 30,
+        "warmup_requests": 3,
+        "status": "PASS",
+        "average_latency_ms": 7.984,
+        "p95_latency_ms": 9.171
+      },
+      "multimodal_triage": {
+        "method": "POST",
+        "path": "/api/v1/analyze",
+        "samples": 30,
+        "warmup_requests": 3,
+        "status": "PASS",
+        "average_latency_ms": 15.619,
+        "p95_latency_ms": 17.2
+      },
+      "rag_retrieval": {
+        "method": "POST",
+        "path": "/api/v1/rag/query",
+        "samples": 30,
+        "warmup_requests": 3,
+        "status": "PASS",
+        "average_latency_ms": 0.413,
+        "p95_latency_ms": 0.498
+      },
+      "portal_reports": {
+        "method": "GET",
+        "path": "/api/v1/portal/reports",
+        "samples": 30,
+        "warmup_requests": 3,
+        "status": "PASS",
+        "average_latency_ms": 1.432,
+        "p95_latency_ms": 1.688
+      }
+    }
+  },
+  "evaluation_plot_summary": {
+    "script": "report_artifacts/generate_eval_plots.py",
+    "input": "Latest saved prediction CSV per modality from eval/results/; predictions were produced by the existing eval harness/backend adapters.",
+    "metrics": [
+      {
+        "module": "audio",
+        "n": 32,
+        "accuracy": 0.9375,
+        "precision_macro": 0.941,
+        "recall_macro": 0.9375,
+        "f1_macro": 0.9374,
+        "roc_auc_ovr_macro": 0.9922,
+        "pr_auc_macro": 0.9866
+      },
+      {
+        "module": "text",
+        "n": 12,
+        "accuracy": 0.6667,
+        "precision_macro": 0.85,
+        "recall_macro": 0.6667,
+        "f1_macro": 0.72,
+        "roc_auc_ovr_macro": 0.8463,
+        "pr_auc_macro": 0.7817
+      },
+      {
+        "module": "vision",
+        "n": 37,
+        "accuracy": 0.2432,
+        "precision_macro": 0.4048,
+        "recall_macro": 0.2143,
+        "f1_macro": 0.2619,
+        "roc_auc_ovr_macro": 0.5107,
+        "pr_auc_macro": 0.3451
+      }
+    ]
+  },
+  "representative_test_cases": [
+    {
+      "id": "TC-01",
+      "test": "tests/test_backend_oop.py::test_analyzer_contracts_and_non_diagnostic_fallbacks",
+      "objective": "Verify modality analyzer contracts and non-fabricating fallback response framing.",
+      "precondition": "Fast pytest environment; temporary model-path fixture.",
+      "steps": ["Instantiate the modality analyzers.", "Check readiness/input validation behavior.", "Exercise unavailable fallback output."],
+      "expected_result": "Contract behavior is consistent and fallback data remains explicitly non-diagnostic.",
+      "status": "PASS"
+    },
+    {
+      "id": "TC-02",
+      "test": "tests/test_backend_oop.py::test_crisis_guard_and_clinical_retriever_contracts",
+      "objective": "Verify crisis-guard and clinical-retriever domain contracts.",
+      "precondition": "Safety detector and local retrieval fixture are available.",
+      "steps": ["Call the shared crisis guard.", "Retrieve cited guidance through the retriever.", "Check invalid query handling."],
+      "expected_result": "Safety and retrieval responsibilities are delegated through their contracts; invalid retrieval input is rejected.",
+      "status": "PASS"
+    },
+    {
+      "id": "TC-03",
+      "test": "tests/test_backend_oop.py::test_triage_orchestrator_delegates_to_injected_domain_components",
+      "objective": "Verify the orchestration facade delegates to injected modality/safety/fusion collaborators.",
+      "precondition": "Stub collaborators are supplied to the orchestrator.",
+      "steps": ["Construct the orchestrator with test doubles.", "Invoke text, crisis, and fusion operations.", "Assert collaborator calls and returned values."],
+      "expected_result": "Facade routes work to the injected components without requiring concrete model loading.",
+      "status": "PASS"
+    },
+    {
+      "id": "TC-04",
+      "test": "tests/test_api_contracts.py::test_analyze_requires_some_input_and_validates",
+      "objective": "Verify multimodal HTTP input validation and required-input behavior.",
+      "precondition": "Flask test client and isolated test database are available.",
+      "steps": ["Submit an empty analysis request.", "Submit malformed/unsupported input.", "Inspect status and error payloads."],
+      "expected_result": "Invalid requests receive structured client errors; no prediction is fabricated.",
+      "status": "PASS"
+    },
+    {
+      "id": "TC-05",
+      "test": "tests/test_api_auth_and_portal.py::test_safety_triage_detects_urdu_and_roman_urdu_crisis_language",
+      "objective": "Verify safety-language handling for Urdu and Roman Urdu inputs.",
+      "precondition": "Centralized safety detector is loaded.",
+      "steps": ["Submit the test Urdu phrase to the detector.", "Submit the Roman Urdu phrase.", "Check safety flags."],
+      "expected_result": "Both explicit test phrases are recognized by the shared safety detector.",
+      "status": "PASS"
+    },
+    {
+      "id": "TC-06",
+      "test": "tests/test_fusion_and_triage.py::test_crisis_signal_overrides_fused_modalities_with_safety_priority",
+      "objective": "Verify a crisis safety signal receives priority over multimodal fusion.",
+      "precondition": "Fusion and crisis test inputs are provided.",
+      "steps": ["Provide modality evidence.", "Provide a positive crisis signal.", "Inspect fused state and safety response."],
+      "expected_result": "Safety-priority behavior is preserved and the result remains a triage signal, not a diagnosis.",
+      "status": "PASS"
+    },
+    {
+      "id": "TC-07",
+      "test": "tests/test_emotion_modules.py::test_urdu_text_sentiment_blends_model_without_normalizing_negation",
+      "objective": "Verify Urdu sentiment blending preserves negation semantics.",
+      "precondition": "Urdu sentiment model behavior is replaced with deterministic test data.",
+      "steps": ["Provide Urdu text with negation.", "Run the sentiment blend.", "Check the resulting descriptive probability distribution."],
+      "expected_result": "Model/rule blending does not erase or incorrectly normalize negation.",
+      "status": "PASS"
+    },
+    {
+      "id": "TC-08",
+      "test": "tests/test_audio_pipeline.py::test_audio_quality_gate_rejects_silence_and_noise_but_accepts_voiced_clip",
+      "objective": "Verify the audio quality gate differentiates voiced, silent, and noise-only clips.",
+      "precondition": "Synthetic audio fixture files are generated.",
+      "steps": ["Evaluate the voiced clip.", "Evaluate silent and noise-only clips.", "Compare quality-gate results."],
+      "expected_result": "Voiced speech is accepted; silence and noise-only input are rejected without fake neutral predictions.",
+      "status": "PASS"
+    },
+    {
+      "id": "TC-09",
+      "test": "tests/test_emotion_modules.py::test_image_pipeline_with_fake_detector_and_classifier",
+      "objective": "Verify image pipeline integration and output disclaimer with stubbed vision components.",
+      "precondition": "Synthetic images and deterministic detector/classifier doubles are available.",
+      "steps": ["Run the pipeline over synthetic images.", "Check detection and output fields.", "Check `is_diagnosis` and disclaimer."],
+      "expected_result": "Pipeline returns structured descriptive outputs with `is_diagnosis` false.",
+      "status": "PASS"
+    },
+    {
+      "id": "TC-10",
+      "test": "tests/test_architecture_services.py::test_rag_citations_and_service_separates_evidence",
+      "objective": "Verify retrieval citations and separation between structured screening evidence and model signals.",
+      "precondition": "Local RAG corpus is present.",
+      "steps": ["Retrieve passages for the test query.", "Build a screening-service result.", "Inspect citations and model-signal status."],
+      "expected_result": "Guidance has citations, evidence remains separate from model signals, and report text is non-diagnostic.",
+      "status": "PASS"
+    },
+    {
+      "id": "TC-11",
+      "test": "tests/test_architecture_services.py::test_repository_consent_crud_triage_and_longitudinal_queries",
+      "objective": "Verify care repository consent enforcement and longitudinal counsellor workflow.",
+      "precondition": "Temporary SQLite repository and pseudonymous patient/counsellor are created.",
+      "steps": ["Create consented patient and assignment.", "Record screenings/check-in/review.", "Query triage and longitudinal history.", "Attempt storage without consent."],
+      "expected_result": "Records and follow-up are queryable within scope; storage without consent is rejected.",
+      "status": "PASS"
+    },
+    {
+      "id": "TC-12",
+      "test": "tests/test_api_auth_and_portal.py::test_cross_role_and_cross_student_requests_are_rejected_before_any_database_access",
+      "objective": "Verify signed-token role and student-scope checks block unauthorized workspace access.",
+      "precondition": "Test patient/counsellor tokens and database-access sentinel are configured.",
+      "steps": ["Attempt cross-role and cross-student requests.", "Observe authorization responses.", "Verify the database sentinel was not reached."],
+      "expected_result": "Unauthorized requests are rejected before protected database access.",
+      "status": "PASS"
+    }
+  ]
+}

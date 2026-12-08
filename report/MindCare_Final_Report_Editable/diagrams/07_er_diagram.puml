@@ -1,0 +1,141 @@
+!theme plain
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam roundcorner 6
+skinparam defaultFontName "DejaVu Sans"
+skinparam defaultFontSize 12
+skinparam ArrowColor #2B4C7E
+skinparam NoteBackgroundColor #F8FAFC
+skinparam NoteBorderColor #94A3B8
+title Entity-Relationship Diagram: MindCare Local SQLite Persistence Architecture
+hide circle
+skinparam nodesep 35
+skinparam ranksep 45
+
+package "Flask Portal & Workspace (accounts.db)" as pkg_accounts #EFF6FF {
+  entity "users" as users {
+    * id : INTEGER <<PK>>
+    --
+    name : TEXT
+    email : TEXT <<UNIQUE>>
+    role : TEXT
+    crisis_locked : INTEGER
+    created_at : TEXT
+  }
+
+  entity "assignments" as assignments {
+    * id : INTEGER <<PK>>
+    --
+    * student_id : INTEGER <<FK>>
+    * counsellor_id : INTEGER <<FK>>
+    status : TEXT
+  }
+
+  entity "clinical_reports" as clinical_reports {
+    * id : INTEGER <<PK>>
+    --
+    * student_id : INTEGER <<FK>>
+    report_id : TEXT
+    risk_level : INTEGER
+    stepped_care_tier : TEXT
+    report_json : TEXT
+    created_at : TEXT
+  }
+
+  entity "patient_telemetry" as patient_telemetry {
+    * id : INTEGER <<PK>>
+    --
+    * student_id : INTEGER <<FK>>
+    source : TEXT
+    risk_score : REAL
+    recorded_at : TEXT
+  }
+
+  entity "appointments" as appointments {
+    * id : INTEGER <<PK>>
+    --
+    * student_id : INTEGER <<FK>>
+    * counsellor_id : INTEGER <<FK>>
+    scheduled_for : TEXT
+    status : TEXT
+  }
+
+  entity "interventions" as interventions {
+    * id : INTEGER <<PK>>
+    --
+    * student_id : INTEGER <<FK>>
+    * counsellor_id : INTEGER <<FK>>
+    title : TEXT
+    milestone_status : TEXT
+  }
+
+  entity "notifications" as notifications {
+    * id : INTEGER <<PK>>
+    --
+    * recipient_id : INTEGER <<FK>>
+    severity : TEXT
+    is_read : INTEGER
+  }
+
+  entity "peer_posts" as peer_posts {
+    * id : INTEGER <<PK>>
+    --
+    * student_id : INTEGER <<FK>>
+    content : TEXT
+    flagged_crisis : INTEGER
+  }
+}
+
+package "Consent-Gated Care Repo (mindcare_care.sqlite3)" as pkg_care #F0FDF4 {
+  entity "patients" as care_patients {
+    * patient_id : TEXT <<PK>>
+    --
+    screening_consent : INTEGER
+    storage_consent : INTEGER
+  }
+
+  entity "counselors" as care_counselors {
+    * counselor_id : TEXT <<PK>>
+    --
+    display_name : TEXT
+  }
+
+  entity "screening_records" as care_screenings {
+    * screening_id : TEXT <<PK>>
+    --
+    * patient_id : TEXT <<FK>>
+    instrument : TEXT
+    total : INTEGER
+    band : TEXT
+  }
+
+  entity "triage_queue" as care_triage {
+    * screening_id : TEXT <<PK, FK>>
+    --
+    * patient_id : TEXT <<FK>>
+    reason : TEXT
+    status : TEXT
+  }
+
+  entity "counselor_reviews" as care_reviews {
+    * review_id : TEXT <<PK>>
+    --
+    * patient_id : TEXT <<FK>>
+    * counselor_id : TEXT <<FK>>
+    screening_id : TEXT <<FK>>
+    follow_up_status : TEXT
+  }
+}
+
+users ||--o{ assignments : "assigned"
+users ||--o{ clinical_reports : "owns"
+users ||--o{ patient_telemetry : "logs"
+users ||--o{ appointments : "schedules"
+users ||--o{ interventions : "tracks"
+users ||--o{ notifications : "receives"
+users ||--o{ peer_posts : "authors"
+
+care_patients ||--o{ care_screenings : "completes"
+care_screenings ||--o| care_triage : "queues"
+care_patients ||--o{ care_reviews : "reviewed"
+care_counselors ||--o{ care_reviews : "records"

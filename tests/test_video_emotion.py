@@ -1,4 +1,6 @@
 import io
+import sys
+from types import SimpleNamespace
 
 import inference
 from api.media_routes import media_bp
@@ -103,47 +105,41 @@ def test_analyze_text_exposes_legacy_probabilities_key(monkeypatch):
     assert sum(result["probabilities"].values()) == pytest.approx(1.0)
 
 
-def test_analyze_text_uses_urdu_semantic_layer(monkeypatch):
+@pytest.mark.parametrize("text", ["میں بہت اداس ہوں", "main khush nahi hun"])
+def test_analyze_text_uses_mbert_without_lexicon_boosting(monkeypatch, text):
     import modules.audio_emotion.semantic_fusion as semantic_fusion
+    from modules.text import urdu_sentiment
 
-    probabilities = {"sad": 0.8, "anxious": 0.2}
+    probabilities = {
+        "sad": 0.55,
+        "anxious": 0.15,
+        "frustrated": 0.1,
+        "angry": 0.05,
+        "happy": 0.1,
+        "normal": 0.05,
+    }
     monkeypatch.setattr(
         semantic_fusion,
         "text_emotion_six",
-        lambda text: (probabilities, "urdu_linguistic"),
+        lambda *_args: pytest.fail("dictionary emotion fallback must not run"),
     )
-
-    result = inference.analyze_text("میں بہت اداس ہوں")
-
-    assert result["probabilities"] == probabilities
-    assert result["text_source"] == "urdu_linguistic"
-
-
-def test_analyze_text_supports_roman_urdu_semantics(monkeypatch):
     monkeypatch.setattr(
-        inference,
-        "predict_pipeline",
-        lambda text: pytest.fail("Roman Urdu should not use the English-only text head"),
+        urdu_sentiment,
+        "analyze_urdu_sentiment",
+        lambda _text: {
+            "emotion_probabilities": probabilities,
+            "urdu_model_used": "mbert-six-emotion",
+        },
     )
 
-    result = inference.analyze_text("main bohat pareshan hun")
+    result = inference.analyze_text(text)
 
-    assert result["text_source"] == "roman_urdu_lexicon"
-    assert result["probabilities"]["anxious"] > result["probabilities"]["happy"]
-    assert sum(result["probabilities"].values()) == pytest.approx(1.0)
-
-
-def test_analyze_text_handles_roman_urdu_negation(monkeypatch):
-    monkeypatch.setattr(
-        inference,
-        "predict_pipeline",
-        lambda text: pytest.fail("Roman Urdu should not use the English-only text head"),
+    assert result["probabilities"]["sad"] == probabilities["sad"]
+    assert result["probabilities"]["angry"] == pytest.approx(
+        probabilities["angry"] + probabilities["frustrated"]
     )
-
-    result = inference.analyze_text("main khush nahi hun")
-
-    assert result["probabilities"]["happy"] == 0.0
-    assert result["probabilities"]["sad"] > 0.0
+    assert result["probabilities"]["neutral"] == probabilities["normal"]
+    assert result["text_source"] == "mbert-six-emotion"
 
 
 def test_semantic_text_can_override_acoustic_happiness():
@@ -223,6 +219,95 @@ def test_visual_compatibility_wrapper_accepts_opencv_bgr(monkeypatch):
     assert image_predictor.predict_image_emotion(image)["emotion"] == "happy"
     with pytest.raises(image_predictor.ImageValidationError):
         image_predictor.predict_image_emotion(image.astype(np.float32))
+
+
+def test_haar_cascade_loading_skips_missing_opencv_classifier(monkeypatch, caplog):
+    from modules import exercise_verifier
+
+    monkeypatch.setattr(exercise_verifier.cv2, "CascadeClassifier", None, raising=False)
+
+    assert exercise_verifier._load_cascade("missing.xml") is None
+    assert "CascadeClassifier or cascade data is unavailable" in caplog.text
+
+
+def test_vision_warmup_skips_missing_opencv_classifier(monkeypatch, caplog):
+    monkeypatch.setattr(inference, "_cv2", lambda: SimpleNamespace())
+    monkeypatch.setattr(inference, "_MeshBackend", lambda _max_faces: SimpleNamespace(kind="test"))
+    monkeypatch.setattr(inference, "_MPDetBackend", lambda _threshold: SimpleNamespace(kind="test"))
+    detector = inference.EnsembleFaceDetector()
+
+    detector._ensure()
+
+    assert detector._ready
+    assert "haar" in detector.errors
+    assert "CascadeClassifier or cascade data is missing" in caplog.text
+
+
+def test_default_text_artifacts_use_six_class_model_without_legacy_files(monkeypatch):
+    from modules.text import urdu_sentiment
+
+    labels = ["sad", "anxious", "frustrated", "angry", "happy", "normal"]
+    model = {"model": object(), "native_labels": labels, "source": {"ref": "local-checkpoint"}}
+    monkeypatch.setattr(inference, "_STATE", None)
+    monkeypatch.setattr(urdu_sentiment, "_get_xlmr_urdu", lambda: model)
+
+    state = inference.load_artifacts()
+
+    assert state["emotions"] == labels
+    assert state["disorders"] == []
+    assert state["folder"] == "local-checkpoint"
+
+
+def test_predict_pipeline_uses_ordered_mbert_probabilities_without_legacy_loader(monkeypatch):
+    from modules.text import urdu_sentiment
+
+    labels = ["sad", "anxious", "frustrated", "angry", "happy", "normal"]
+    monkeypatch.setattr(
+        urdu_sentiment,
+        "analyze_urdu_sentiment",
+        lambda _text: {
+            "emotion_probabilities": {label: index / 15 for index, label in enumerate(reversed(labels), 1)},
+            "urdu_model_used": "mbert-six-emotion",
+        },
+    )
+    monkeypatch.setattr(inference, "load_artifacts", lambda: pytest.fail("legacy loader must not run"))
+
+    result = inference.predict_pipeline("aaj main theek hun")
+
+    assert list(result["emotion_probabilities"]) == labels
+    assert result["probabilities"] == result["emotion_probabilities"]
+    assert result["text_source"] == "mbert-six-emotion"
+
+
+def test_inference_and_audio_share_one_urdu_asr_singleton():
+    from modules.audio_emotion.urdu_asr import get_urdu_asr
+
+    assert inference.get_asr() is get_urdu_asr()
+
+
+def test_cpu_whisper_uses_bounded_thread_configuration(monkeypatch):
+    from modules.audio_emotion import urdu_asr
+
+    calls = []
+
+    class FakeWhisperModel:
+        def __init__(self, *args, **kwargs):
+            calls.append((args, kwargs))
+
+    monkeypatch.setitem(
+        sys.modules,
+        "faster_whisper",
+        SimpleNamespace(WhisperModel=FakeWhisperModel),
+    )
+    engine = urdu_asr.UrduASR(size="small")
+
+    assert engine.available()
+    assert engine.available()
+    assert len(calls) == 1
+    assert calls[0][1]["device"] == "cpu"
+    assert calls[0][1]["compute_type"] == "int8"
+    assert calls[0][1]["cpu_threads"] == 2
+    assert calls[0][1]["num_workers"] == 1
 
 
 def test_face_detector_reports_missing_haar_cascades(monkeypatch):

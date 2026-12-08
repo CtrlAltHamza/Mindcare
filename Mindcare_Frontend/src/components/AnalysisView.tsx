@@ -1,3 +1,5 @@
+// This screen sends a person's chosen check-in and media to the Flask API.
+// It then shows the returned observations without changing the saved report format.
 import React, { useEffect, useRef, useState } from 'react';
 import { adaptFlaskAnalyzeResponse } from '../utils/flaskResultAdapter';
 import { fetchFlask } from '../utils/apiConfig';
@@ -18,6 +20,7 @@ import {
   Square,
   Upload,
   Video,
+  X,
 } from 'lucide-react';
 import type {
   AnalyzeRequestPayload,
@@ -47,6 +50,8 @@ const SCALE_ANCHORS = [
   '3 · Nearly every day',
 ];
 
+// Converts the server's saved response into the format this screen displays.
+// Older response shapes are kept readable as well.
 function normalizeScreeningResponse(
   raw: any,
   patientId: string,
@@ -95,48 +100,51 @@ function normalizeScreeningResponse(
   return {
     id: raw?.id || `scr-local-${Date.now()}`,
     reportId: raw?.reportId || raw?.report_id || null,
-    patientId: raw?.patientId || patientId,
+    patientId: raw?.patientId || raw?.patient_id || patientId,
     modalities: raw?.modalities || ['text'],
-    textInput: raw?.textInput ?? textInput,
+    textInput: raw?.textInput ?? raw?.text_input ?? textInput,
     transcript: raw?.transcript ?? transcriptInput,
-    triageDiagnostics: raw?.triageDiagnostics || [],
-    agentTrace: raw?.agentTrace || [],
-    visionMetrics: raw?.visionMetrics || null,
-    audioMetrics: raw?.audioMetrics || null,
-    audio_visual_similarity: raw?.audio_visual_similarity ?? null,
-    audio_semantic_blended: raw?.audio_semantic_blended ?? null,
-    keystrokeMetrics: raw?.keystrokeMetrics || null,
+    triageDiagnostics: raw?.triageDiagnostics || raw?.triage_diagnostics || [],
+    agentTrace: raw?.agentTrace || raw?.agent_trace || [],
+    visionMetrics: raw?.visionMetrics || raw?.vision_metrics || null,
+    audioMetrics: raw?.audioMetrics || raw?.audio_metrics || null,
+    audio_visual_similarity: raw?.audio_visual_similarity ?? raw?.audioVisualSimilarity ?? null,
+    audio_semantic_blended: raw?.audio_semantic_blended ?? raw?.audioSemanticBlended ?? null,
+    keystrokeMetrics: raw?.keystrokeMetrics || raw?.keystroke_metrics || null,
     fusedDistribution: dist,
     fused_state: topState,
     fusedState: topState,
     fusion: raw?.fusion || { urgent, fused_state: topState },
-    safety_notice: raw?.safety_notice ?? urgent,
+    safety_notice: raw?.safety_notice ?? raw?.safetyNotice ?? urgent,
     selfReport: raw?.selfReport || raw?.self_report || sentSelfReport,
     riskLevel,
-    riskLabel: raw?.riskLabel || `Level ${riskLevel}/8 · ${topState}`,
-    conformalSet: raw?.conformalSet || [topState],
-    maskedAffect: Boolean(raw?.maskedAffect),
-    xaiPayload: raw?.xaiPayload || {
+    riskLabel: raw?.riskLabel || raw?.risk_label || `Level ${riskLevel}/8 · ${topState}`,
+    conformalSet: raw?.conformalSet || raw?.conformal_set || [topState],
+    maskedAffect: Boolean(raw?.maskedAffect ?? raw?.masked_affect),
+    xaiPayload: raw?.xaiPayload || raw?.xai_payload || {
       modalityWeights: { text: 1, audio: 0, vision: 0, assessment: 0, cognitive: 0 },
       tokenAttributions: [],
       contrastiveClauseApplied: false,
       languageDetected: 'Bilingual (EN / UR)',
-      topDrivers: [raw?.feedbackSummary || `Primary fused state: ${topState}`],
+      topDrivers: [raw?.feedbackSummary || raw?.summary || `Primary fused state: ${topState}`],
       probabilityTrace: [{ stage: 'Late Fusion', probs: dist }],
       ragSources: [],
     },
-    ragRecommendations: raw?.ragRecommendations || [],
+    ragRecommendations: raw?.ragRecommendations || raw?.rag_recommendations || [],
     crisisFlagged: urgent,
     crisisScore: typeof raw?.crisisScore === 'number' ? raw.crisisScore : urgent ? 0.92 : 0.1,
-    crisisMatches: raw?.crisisMatches || [],
+    crisisMatches: raw?.crisisMatches || raw?.crisis_matches || [],
     feedbackSummary:
       raw?.feedbackSummary ||
       raw?.summary ||
       `Multimodal behavioral check-in completed with primary state ${topState}.`,
-    annotated_face_b64_uri: raw?.annotated_face_b64_uri || null,
-    audio_heatmap_b64_uri: raw?.audio_heatmap_b64_uri || null,
-    video_filmstrip_b64_uris: raw?.video_filmstrip_b64_uris || null,
-    createdAt: raw?.createdAt || new Date().toISOString(),
+    annotated_face_b64_uri:
+      raw?.annotated_face_b64_uri || raw?.annotatedFaceB64Uri || null,
+    audio_heatmap_b64_uri:
+      raw?.audio_heatmap_b64_uri || raw?.audioHeatmapB64Uri || null,
+    video_filmstrip_b64_uris:
+      raw?.video_filmstrip_b64_uris || raw?.videoFilmstripB64Uris || null,
+    createdAt: raw?.createdAt || raw?.created_at || new Date().toISOString(),
   };
 }
 
@@ -151,7 +159,7 @@ interface AnalysisViewProps {
   activeSubTab?: CheckInSubTab;
   onSubTabChange?: (tab: CheckInSubTab) => void;
   onScreeningComplete: (record: ScreeningRecord) => void;
-  onOpenReport?: () => void;
+  onOpenReport?: (reportId?: string) => void;
   onOpenWellness?: () => void;
   onOpenSanctuary?: () => void;
   onOpenAppointments?: () => void;
@@ -180,6 +188,8 @@ const SAMPLE_PRESETS = [
   },
 ];
 
+// Lets a person review their check-in results and any follow-up suggestions.
+// Existing result fields are adapted here for the current screen.
 export function AnalysisView({
   patient,
   viewerRole = 'patient',
@@ -200,6 +210,7 @@ export function AnalysisView({
   const [transcriptInput, setTranscriptInput] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [reportReadyId, setReportReadyId] = useState<string | null>(null);
 
   // Keystroke cadence tracking
   const keyStatsRef = useRef({
@@ -709,6 +720,7 @@ export function AnalysisView({
       }
 
       onScreeningComplete(normalized);
+      setReportReadyId(normalized.reportId || normalized.id);
     } catch (err: any) {
       setErrorMsg(err.message || 'Unable to complete screening.');
     } finally {
@@ -722,9 +734,11 @@ export function AnalysisView({
     setFollowupSending(true);
     setFollowupNotice(null);
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
       const res = await fetch(`/api/patients/${patient.id}/request-followup`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           screeningId,
           note: `Voluntary student check-in escalation (${stressorTag})`,
@@ -1351,7 +1365,7 @@ export function AnalysisView({
                   {onOpenReport && (
                     <button
                       type="button"
-                      onClick={onOpenReport}
+                      onClick={() => onOpenReport(latestScreening.reportId || latestScreening.id)}
                       className="px-3 py-2 rounded-lg bg-emerald-700/80 hover:bg-emerald-600 text-xs font-medium text-white transition-colors"
                     >
                       {viewerRole === 'counsellor' ? 'Open Clinical Report' : 'View My Check-In Summary'}
@@ -1399,6 +1413,48 @@ export function AnalysisView({
             </div>
           </div>
         </motion.div>
+      )}
+
+      {reportReadyId && (
+        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/70 p-4" role="presentation">
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="report-ready-title"
+            className="w-full max-w-md rounded-2xl border border-emerald-500/35 bg-[#101B17] p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wide text-emerald-300">Screening complete</p>
+                <h2 id="report-ready-title" className="mt-1 text-lg font-semibold text-[#F0F7F4]">Report Ready</h2>
+              </div>
+              <button
+                type="button"
+                aria-label="Close report ready dialog"
+                onClick={() => setReportReadyId(null)}
+                className="rounded-lg p-1.5 text-[#95ABA0] hover:bg-[#1B2C25] hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-sm text-[#C5D5CD]">
+              Report reference: <span className="font-mono-tabular text-emerald-200">{reportReadyId}</span>
+            </p>
+            <p className="text-xs leading-relaxed text-[#95ABA0]">
+              You can open this report now or find it anytime on the Appointments &amp; Booking page.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setReportReadyId(null);
+                onOpenReport?.(reportReadyId);
+              }}
+              className="w-full rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-500"
+            >
+              View Report
+            </button>
+          </section>
+        </div>
       )}
     </motion.div>
   );
