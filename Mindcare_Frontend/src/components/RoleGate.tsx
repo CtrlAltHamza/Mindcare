@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Lock, ShieldCheck, UserCheck } from 'lucide-react';
 import type { AuthSession, UserProfile } from '../types/mindcare';
+import { fetchFlask } from '../utils/apiConfig';
 
 interface RoleGateProps {
   initialMode?: 'landing' | 'counsellor_login';
@@ -29,20 +30,16 @@ export function RoleGate({
     const body = studentMode === 'login'
       ? { email: studentEmail, password: studentPassword }
       : { email: studentEmail, password: studentPassword };
-    const expressAuthOrigin =
-      typeof window !== 'undefined' && window.location.port === '3000'
-        ? ''
-        : 'http://localhost:3000';
     const endpoint =
       studentMode === 'login'
-        ? `${expressAuthOrigin}/api/v1/auth/student-login`
-        : `${expressAuthOrigin}/api/v1/auth/student-enroll`;
+        ? '/api/v1/auth/student-login'
+        : '/api/v1/auth/student-enroll';
     try {
-      const response = await fetch(endpoint, {
+      const response = await fetchFlask(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
-      });
+      }, { fallbackOnNotFound: true });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Could not verify student account.');
       const profile = result.patient as UserProfile;
@@ -233,11 +230,11 @@ export function CounsellorLogin({ notice, embedded = false, onBack, onAuthentica
     });
 
     try {
-      const response = await fetch('/api/v1/auth/counsellor-login', {
+      const response = await fetchFlask('/api/v1/auth/counsellor-login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: bodyPayload,
-      });
+      }, { fallbackOnNotFound: true });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
         setErrorMsg(data.error || 'Authentication failed. Check your staff email and passcode.');

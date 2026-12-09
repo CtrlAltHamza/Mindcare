@@ -27,6 +27,7 @@ import {
 
 interface GuidedExercisesVerifierProps {
   patient: UserProfile;
+  authToken?: string | null;
   onRefreshWorkspace: () => Promise<void>;
   calmEmbeddedMode?: boolean;
   onSkipCamera?: () => void;
@@ -63,6 +64,7 @@ const EXERCISES: ExerciseDef[] = [
 // Runs the selected exercise, requests frame checks, and tracks simple progress.
 export function GuidedExercisesVerifier({
   patient,
+  authToken,
   onRefreshWorkspace,
   calmEmbeddedMode = false,
   onSkipCamera,
@@ -139,9 +141,12 @@ export function GuidedExercisesVerifier({
 
   const logCompletion = async (ex: ExerciseDef) => {
     try {
-      await fetch('/api/wellness-logs', {
+      await fetchFlask('/api/wellness-logs', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
         body: JSON.stringify({
           patientId: patient.id,
           track: 'anxiety',

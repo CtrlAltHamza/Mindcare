@@ -610,7 +610,13 @@ class UrduASR:
                 segs.append({"start": float(s["start"]), "end": float(s["end"]), "text": s["text"].strip(),
                              "avg_logprob": float(s.get("avg_logprob", 0.0)),
                              "no_speech_prob": float(s.get("no_speech_prob", 0.0))})
-        good = [s for s in segs if s["text"] and not (s["no_speech_prob"] > 0.7 and s["avg_logprob"] < -1.0)]
+        _prompt_norm = normalize_urdu(URDU_PROMPT).strip("۔ ")
+        good = [
+            s for s in segs
+            if s["text"]
+            and not (s["no_speech_prob"] > 0.7 and s["avg_logprob"] < -1.0)
+            and normalize_urdu(s["text"]).strip("۔ ") not in (_prompt_norm, _prompt_norm.lstrip("یہ "))
+        ]
         chars = sum(len(s["text"]) for s in good)
         dur = sum(max(s["end"] - s["start"], 1e-3) for s in good)
         lp = sum(s["avg_logprob"] * max(s["end"] - s["start"], 1e-3) for s in good) / dur if good else -9.0

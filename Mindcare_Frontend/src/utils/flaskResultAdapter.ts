@@ -62,10 +62,24 @@ export function adaptFlaskAnalyzeResponse(
             channel: k.includes('vocal') || k.includes('speech') ? 'audio' : k.includes('linguistic') || k.includes('anhedonia') ? 'text' : 'vision',
         }));
 
+    const rawWeights = fusion.modality_weights && typeof fusion.modality_weights === 'object'
+        ? fusion.modality_weights
+        : {};
     const detectedModalities =
         meta.modalities && meta.modalities.length > 0
             ? meta.modalities
             : ['vision', 'audio', 'text'].filter((k) => pm[k] && Object.keys(pm[k]).length > 0);
+    const weightText = Number(rawWeights.text ?? (detectedModalities.includes('text') ? 1 : 0));
+    const weightAudio = Number(rawWeights.audio ?? (detectedModalities.includes('audio') ? 0.9 : 0));
+    const weightVision = Number(rawWeights.vision ?? (detectedModalities.includes('vision') ? 0.7 : 0));
+    const weightSum = weightText + weightAudio + weightVision;
+    const modalityWeights = {
+        text: weightSum > 0 ? Number((weightText / weightSum).toFixed(3)) : 0,
+        audio: weightSum > 0 ? Number((weightAudio / weightSum).toFixed(3)) : 0,
+        vision: weightSum > 0 ? Number((weightVision / weightSum).toFixed(3)) : 0,
+        assessment: 0,
+        cognitive: 0,
+    };
 
     return {
         id: `scr-${Math.random().toString(36).slice(2, 10)}`,
@@ -117,6 +131,7 @@ export function adaptFlaskAnalyzeResponse(
         conformalSet: Array.isArray(fusion.prediction_set) ? fusion.prediction_set : [activeState],
         maskedAffect: Boolean((indAgg.masked_affect ?? 0) >= 0.35),
         xaiPayload: {
+            modalityWeights,
             topDrivers,
             attendedWords,
             discardedWords: Array.isArray(explain.discarded_words) ? explain.discarded_words : [],

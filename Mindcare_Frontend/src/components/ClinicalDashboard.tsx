@@ -788,7 +788,7 @@ export function ClinicalDashboard({
     setFollowupSending(true);
     setFollowupStatusMsg(null);
     try {
-      const res = await fetch(`/api/patients/${patient.id}/request-followup`, {
+      const res = await fetchFlask(`/api/patients/${patient.id}/request-followup`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

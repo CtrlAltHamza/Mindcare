@@ -2,8 +2,12 @@
 // It then shows the returned observations without changing the saved report format.
 import React, { useEffect, useRef, useState } from 'react';
 import { adaptFlaskAnalyzeResponse } from '../utils/flaskResultAdapter';
-import { fetchFlask } from '../utils/apiConfig';
+import { fetchFlask, readLocalCache, writeLocalCache } from '../utils/apiConfig';
 import { getStudentReflection, getStudentStateLabel } from '../utils/studentFriendlyCopy';
+import { EmotionHelpPanel } from './EmotionHelpPanel';
+import { ModalityFusionCard } from './ModalityFusionCard';
+import { MoodHistoryChart, MoodQuickLogger, getCachedMoodEntries } from './MoodHistoryChart';
+import { SessionWellnessSummary } from './SessionWellnessSummary';
 
 import { motion } from 'motion/react';
 import {
@@ -15,6 +19,7 @@ import {
   HeartHandshake,
   Mic,
   PhoneCall,
+  Printer,
   RotateCcw,
   Sparkles,
   Square,
@@ -209,8 +214,29 @@ export function AnalysisView({
   const [textInput, setTextInput] = useState('');
   const [transcriptInput, setTranscriptInput] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [analysisStep, setAnalysisStep] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [reportReadyId, setReportReadyId] = useState<string | null>(null);
+  const [liveMicRms, setLiveMicRms] = useState(0);
+  const [moodRefreshKey, setMoodRefreshKey] = useState(0);
+  const [showWellnessSummary, setShowWellnessSummary] = useState(false);
+
+  const ANALYSIS_STEPS = [
+    'Connecting securely',
+    'Processing text, voice & facial signals',
+    'Computing fused emotion score',
+  ];
+
+  useEffect(() => {
+    if (!submitting) {
+      setAnalysisStep(0);
+      return;
+    }
+    const id = window.setInterval(() => {
+      setAnalysisStep((prev) => (prev < 2 ? prev + 1 : 2));
+    }, 2400);
+    return () => window.clearInterval(id);
+  }, [submitting]);
 
   // Keystroke cadence tracking
   const keyStatsRef = useRef({
@@ -354,6 +380,7 @@ export function AnalysisView({
         for (let i = 0; i < buf.length; i++) sumSq += buf[i] * buf[i];
         const rms = Math.sqrt(sumSq / buf.length);
         rmsSamplesRef.current.push(rms);
+        setLiveMicRms(rms);
         const norm = Math.min(1, rms * 7);
         setAudioBars((prev) => [...prev.slice(1), Math.max(0.12, norm)]);
       }, 90);
@@ -684,7 +711,7 @@ export function AnalysisView({
         selfReportPayload
       );
 
-      // Express persists the local screening and asks Flask for the canonical report_id.
+      // Persist the local screening via Flask or Express; fall back to localStorage if remote DB is unreachable.
       const alreadyPersisted =
         typeof data?.id === 'string' &&
         data.id.startsWith('scr-') &&
@@ -693,30 +720,35 @@ export function AnalysisView({
         normalized.id = data.id;
         normalized.reportId = data.reportId || data.report_id;
       } else {
-        const persistRes = await fetch('/api/v1/screenings', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-          },
-          body: JSON.stringify({
-            patientId: patient.id,
-            textInput,
-            transcript: transcriptInput,
-            selfReport: selfReportPayload,
-            result: normalized,
-          }),
-        });
-        const saved = await persistRes.json().catch(() => ({}));
-        if (!persistRes.ok) {
-          throw new Error(saved?.error || 'Could not persist the screening report.');
+        try {
+          const persistRes = await fetchFlask('/api/v1/screenings', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+            },
+            body: JSON.stringify({
+              patientId: patient.id,
+              textInput,
+              transcript: transcriptInput,
+              selfReport: selfReportPayload,
+              result: normalized,
+            }),
+          }, { fallbackOnNotFound: true });
+          const saved = await persistRes.json().catch(() => ({}));
+          if (persistRes.ok && typeof saved?.id === 'string' && typeof (saved?.reportId || saved?.report_id) === 'string') {
+            normalized.id = saved.id;
+            normalized.reportId = saved.reportId || saved.report_id;
+          } else {
+            throw new Error(saved?.error || 'Could not persist screening remotely');
+          }
+        } catch {
+          const fallbackId = normalized.reportId || normalized.id;
+          normalized.id = fallbackId;
+          normalized.reportId = fallbackId;
+          const cached = readLocalCache<ScreeningRecord[]>(`mindcare_screenings_${patient.id}`, []);
+          writeLocalCache(`mindcare_screenings_${patient.id}`, [normalized, ...cached].slice(0, 25));
         }
-        const savedReportId = saved?.reportId || saved?.report_id;
-        if (typeof saved?.id !== 'string' || typeof savedReportId !== 'string') {
-          throw new Error('Report persistence did not return its screening and report IDs.');
-        }
-        normalized.id = saved.id;
-        normalized.reportId = savedReportId;
       }
 
       onScreeningComplete(normalized);
@@ -736,7 +768,7 @@ export function AnalysisView({
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (authToken) headers.Authorization = `Bearer ${authToken}`;
-      const res = await fetch(`/api/patients/${patient.id}/request-followup`, {
+      const res = await fetchFlask(`/api/patients/${patient.id}/request-followup`, {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -899,6 +931,22 @@ export function AnalysisView({
                   placeholder="Write freely in English, Roman-Urdu (e.g., 'Neend nahi aa rahi magar main koshish kar raha hoon'), or Urdu script..."
                   className="w-full rounded-xl border border-[#22372E] bg-[#0B1410] p-4 text-sm text-[#E6EFEA] placeholder:text-[#6E8579] focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500 transition-colors"
                 />
+                {(() => {
+                  const wordCount = textInput.trim() ? textInput.trim().split(/\s+/).length : 0;
+                  const textReady = wordCount >= 4;
+                  return (
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className={textReady ? 'text-emerald-300' : wordCount > 0 ? 'text-amber-300' : 'text-[#839A8F]'}>
+                        {wordCount === 0
+                          ? 'Text readiness: Optional — write 4+ words for reliable narrative analysis'
+                          : textReady
+                            ? `Text readiness: Ready (${wordCount} words)`
+                            : `Text readiness: Add ${4 - wordCount} more word(s) for clearer context`}
+                      </span>
+                      <span className="font-mono-tabular text-[#839A8F]">{wordCount} words</span>
+                    </div>
+                  );
+                })()}
               </div>
             )}
 
@@ -942,7 +990,9 @@ export function AnalysisView({
                   </div>
                   <span className="text-[11px] font-mono-tabular text-[#9AB0A5] whitespace-nowrap">
                     {isRecordingAudio
-                      ? 'Listening 16kHz...'
+                      ? liveMicRms >= 0.02
+                        ? `Level OK (${Math.round(liveMicRms * 100)}%)`
+                        : 'Speak closer...'
                       : audioProbe?.hasAudio
                         ? `${audioProbe.durationSec}s · RMS ${audioProbe.rmsEnergy}`
                         : 'Mic Idle'}
@@ -996,7 +1046,15 @@ export function AnalysisView({
                 <>
                   <div className="aspect-video w-full rounded-xl border border-[#22372E] bg-[#0B1410] overflow-hidden flex items-center justify-center relative">
                     {cameraActive ? (
-                      <video ref={videoElRef} muted playsInline className="w-full h-full object-cover" />
+                      <>
+                        <video ref={videoElRef} muted playsInline className="w-full h-full object-cover" />
+                        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                          <div className="w-32 h-40 rounded-full border-2 border-dashed border-emerald-300/75 shadow-[0_0_0_9999px_rgba(9,17,14,0.28)]" />
+                        </div>
+                        <span className="pointer-events-none absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full bg-[#09110E]/80 px-2.5 py-0.5 text-[10px] text-emerald-200 border border-emerald-500/30">
+                          Center your face inside the oval guide
+                        </span>
+                      </>
                     ) : visionProbe?.previewThumbnail ? (
                       <img
                         src={visionProbe.previewThumbnail}
@@ -1215,7 +1273,7 @@ export function AnalysisView({
 
           <div className="flex flex-wrap items-center justify-between gap-4 border-t border-[#1E3028] pt-4">
             <p className="text-xs text-[#95ABA0]">
-              Analyzed locally via <span className="font-mono-tabular text-[#C8D8CF]">/api/v1/analyze</span> with zero external telemetry.
+              Analyzed via <span className="font-mono-tabular text-[#C8D8CF]">/api/v1/analyze</span> with privacy-first handling.
             </p>
             <button
               type="button"
@@ -1224,9 +1282,47 @@ export function AnalysisView({
               className="px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
             >
               <Sparkles className="w-4 h-4" />
-              {submitting ? 'Running Triage & Fusion Pipeline...' : 'Run Multimodal Screening'}
+              {submitting ? 'Analyzing...' : 'Run Multimodal Screening'}
             </button>
           </div>
+
+          {submitting && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="rounded-2xl border border-[#C7DBCE] bg-[#FAF9F5] text-[#1E293B] p-4 sm:p-5 space-y-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-semibold uppercase tracking-wider text-[#2D6A4F]">
+                  Calming AI Check-In Progress
+                </p>
+                <span className="text-[11px] font-mono-tabular text-[#475569]">
+                  Step {analysisStep + 1} of {ANALYSIS_STEPS.length}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm font-medium text-[#0F172A]">
+                {ANALYSIS_STEPS.map((label, idx) => (
+                  <React.Fragment key={label}>
+                    <span
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 ${
+                        idx === analysisStep
+                          ? 'bg-[#2D6A4F] text-white'
+                          : idx < analysisStep
+                            ? 'bg-[#DCECE1] text-[#1F513B]'
+                            : 'bg-[#EEF2EE] text-[#64748B]'
+                      }`}
+                    >
+                      {idx < analysisStep ? '✓' : idx === analysisStep ? '●' : '○'} {label}
+                    </span>
+                    {idx < ANALYSIS_STEPS.length - 1 && <span className="text-[#64748B]">→</span>}
+                  </React.Fragment>
+                ))}
+              </div>
+              <p className="text-xs text-[#475569]">
+                Take a slow breath while we prepare your results. If the cloud server is waking from idle, this may take a few extra seconds.
+              </p>
+            </div>
+          )}
         </div>
       </div>
 
@@ -1401,8 +1497,8 @@ export function AnalysisView({
                 </div>
                 <p className="text-[11px] text-[#8FA499] pt-1">
                   24/7 Confidential Pakistan Helplines: Umang{' '}
-                  <a href="tel:03174288665" className="text-emerald-300 underline font-mono-tabular">
-                    0317-4288665
+                  <a href="tel:03117786264" className="text-emerald-300 underline font-mono-tabular">
+                    0311-7786264
                   </a>{' '}
                   · Rozan{' '}
                   <a href="tel:03041111741" className="text-emerald-300 underline font-mono-tabular">
@@ -1414,6 +1510,51 @@ export function AnalysisView({
           </div>
         </motion.div>
       )}
+
+      {/* Explainable AI Modality Contribution & Emotion-Specific Self-Regulation Support */}
+      {latestScreening && (
+        <div className="space-y-5">
+          <ModalityFusionCard screening={latestScreening} />
+          <EmotionHelpPanel
+            state={latestScreening.fused_state || latestScreening.fusedState}
+            urgent={Boolean(latestScreening.safety_notice || latestScreening.fusion?.urgent || latestScreening.crisisFlagged)}
+            confidence={latestScreening.fusion?.confidence ?? Math.max(...Object.values(latestScreening.fusedDistribution || { normal: 0.5 }))}
+            riskLevel={latestScreening.riskLevel}
+          />
+        </div>
+      )}
+
+      {/* Quick Mood & Context Tagging + Mood Trend History + Counselor Export */}
+      <div className="space-y-5">
+        <MoodQuickLogger
+          patientId={patient.id}
+          token={authToken ?? null}
+          onLogged={() => setMoodRefreshKey((k) => k + 1)}
+        />
+        <MoodHistoryChart
+          patientId={patient.id}
+          token={authToken ?? null}
+          refreshKey={moodRefreshKey}
+        />
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={() => setShowWellnessSummary((v) => !v)}
+            className="inline-flex items-center gap-2 rounded-xl border border-[#C7DBCE] bg-[#FAF9F5] hover:bg-[#EAF3ED] px-4 py-2 text-xs font-semibold text-[#1F513B] transition-colors"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            {showWellnessSummary ? 'Hide Session & Wellness Summary' : 'Preview & Print Session Wellness Summary'}
+          </button>
+        </div>
+        {showWellnessSummary && (
+          <SessionWellnessSummary
+            patient={patient}
+            latestScreening={latestScreening}
+            moodEntries={getCachedMoodEntries(patient.id)}
+            onClose={() => setShowWellnessSummary(false)}
+          />
+        )}
+      </div>
 
       {reportReadyId && (
         <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/70 p-4" role="presentation">

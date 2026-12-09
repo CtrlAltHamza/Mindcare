@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
 import { Calendar, Check, Pill, Plus, UserCheck, Wind } from 'lucide-react';
 import { WellnessTracks, type TrackSubTab } from './WellnessTracks';
+import { fetchFlask } from '../utils/apiConfig';
 import type {
   AppointmentRecord,
   MedicationRecord,
@@ -14,6 +15,7 @@ export type CareSectionFocus = 'student' | 'gamer' | 'breathing' | 'booking';
 
 interface CareAndMedicationsProps {
   patient: UserProfile;
+  authToken?: string | null;
   counsellors: UserProfile[];
   assignedCounsellor: UserProfile | null;
   medications: MedicationRecord[];
@@ -27,6 +29,7 @@ interface CareAndMedicationsProps {
 
 export function CareAndMedications({
   patient,
+  authToken,
   counsellors,
   assignedCounsellor,
   medications,
@@ -112,25 +115,35 @@ export function CareAndMedications({
     return () => window.clearInterval(id);
   }, [breathingOn]);
 
+  const authHeaders = {
+    'Content-Type': 'application/json',
+    ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+  };
+
   const handleLogDose = async (medId: string, status: 'taken' | 'skipped') => {
-    await fetch(`/api/medications/${medId}/log`, {
+    const res = await fetchFlask(`/api/medications/${medId}/log`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders,
       body: JSON.stringify({
         patientId: patient.id,
         status,
         sideEffectNote: sideNoteByMed[medId] || '',
       }),
     });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      setStatusBanner(err.error || 'Could not log medication dose.');
+      return;
+    }
     setSideNoteByMed((prev) => ({ ...prev, [medId]: '' }));
     setStatusBanner(`Dose logged as ${status}.`);
     await onRefreshWorkspace();
   };
 
   const handleToggleMilestone = async (planId: string, milestoneId: string) => {
-    await fetch(`/api/therapy-plans/${planId}/milestone`, {
+    await fetchFlask(`/api/therapy-plans/${planId}/milestone`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders,
       body: JSON.stringify({ milestoneId }),
     });
     await onRefreshWorkspace();
@@ -138,11 +151,16 @@ export function CareAndMedications({
 
   const handleLinkCounsellor = async (counsellorId: string) => {
     setSelectedCounsellorId(counsellorId);
-    await fetch(`/api/patients/${patient.id}/link-counsellor`, {
+    const res = await fetchFlask(`/api/patients/${patient.id}/link-counsellor`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders,
       body: JSON.stringify({ counsellorId }),
     });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      setStatusBanner(err.error || 'Could not update counsellor link.');
+      return;
+    }
     setStatusBanner('Counsellor care link updated.');
     await onRefreshWorkspace();
   };
@@ -150,9 +168,9 @@ export function CareAndMedications({
   const handleBookAppointment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedCounsellorId || !selectedSlot) return;
-    await fetch('/api/appointments', {
+    const res = await fetchFlask('/api/appointments', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders,
       body: JSON.stringify({
         patientId: patient.id,
         counsellorId: selectedCounsellorId,
@@ -160,6 +178,11 @@ export function CareAndMedications({
         reason: bookingReason || 'Routine mental wellness check-in',
       }),
     });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      setStatusBanner(err.error || 'Could not schedule appointment.');
+      return;
+    }
     setBookingReason('');
     setStatusBanner('Counselling appointment scheduled.');
     await onRefreshWorkspace();
@@ -168,23 +191,24 @@ export function CareAndMedications({
   const handleSaveCbtThought = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!cbtThought.trim() || !cbtReframe.trim()) return;
-    await fetch('/api/therapy-plans', {
+    const res = await fetchFlask('/api/wellness-logs', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders,
       body: JSON.stringify({
         patientId: patient.id,
-        counsellorId: assignedCounsellor?.id || null,
-        title: `CBT Thought Reframe: ${cbtThought.slice(0, 42)}`,
-        modality: 'Self-Guided CBT Thought Record',
-        goals: `Balanced perspective: ${cbtReframe}`,
-        milestones: [
-          { id: 'cbt-1', text: `Reviewed reframe: "${cbtReframe}"`, done: true },
-        ],
+        track: 'worry_jar',
+        title: `CBT Reframe: ${cbtThought.slice(0, 42)}`,
+        notes: `Balanced perspective: ${cbtReframe}`,
       }),
     });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      setStatusBanner(err.error || 'Could not save CBT Thought Record.');
+      return;
+    }
     setCbtThought('');
     setCbtReframe('');
-    setStatusBanner('CBT Thought Record saved to your Care Plan.');
+    setStatusBanner('CBT Thought Record saved to your Wellness History.');
     await onRefreshWorkspace();
   };
 
@@ -243,6 +267,7 @@ export function CareAndMedications({
       {careSection === 'relief' && (
         <WellnessTracks
           patient={patient}
+          authToken={authToken}
           wellnessLogs={wellnessLogs}
           initialTrack={trackSubTab}
           onRefreshWorkspace={onRefreshWorkspace}

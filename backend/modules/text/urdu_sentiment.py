@@ -938,6 +938,18 @@ URDU_SAFETY_NOTICE = (
 )
 
 
+_ENGLISH_COMMON_WORDS = {
+    "i", "me", "my", "mine", "myself", "you", "your", "we", "our", "they", "their", "it", "its",
+    "am", "is", "are", "was", "were", "be", "been", "being", "have", "has", "had",
+    "do", "does", "did", "can", "could", "will", "would", "shall", "should", "may", "might", "must",
+    "a", "an", "the", "and", "or", "but", "not", "no", "yes", "if", "so", "because", "when", "while",
+    "in", "on", "at", "to", "for", "of", "with", "from", "by", "about", "into", "over", "after",
+    "this", "that", "these", "those", "here", "there", "very", "really", "too", "so", "just",
+    "good", "great", "lovely", "nice", "happy", "sad", "angry", "anxious", "worried", "stressed",
+    "tired", "fine", "okay", "ok", "bad", "hard", "day", "today", "night", "week", "feel", "feeling",
+    "felt", "want", "need", "like", "love", "hate", "hope", "help", "work", "study", "sleep",
+}
+
 def detect_text_language(text: str) -> Dict[str, Any]:
     """Detect script/language conservatively; callers still run the multilingual classifier."""
     if not isinstance(text, str) or not text.strip():
@@ -1000,6 +1012,17 @@ def detect_text_language(text: str) -> Dict[str, Any]:
             "language_confidence": min(0.9, 0.65 + ngram_hits / len(latin_text)),
             "language_source": "character_ngrams",
         }
+
+    # Short/ordinary English sentences without any Roman-Urdu markers (e.g. "I had a lovely day")
+    if latin_words and not known_markers:
+        english_hits = sum(1 for w in latin_words if w in _ENGLISH_COMMON_WORDS)
+        if english_hits >= 2 or (len(latin_words) <= 3 and english_hits >= 1):
+            return {
+                "language": "en",
+                "language_name": "English",
+                "language_confidence": min(0.9, 0.70 + 0.05 * english_hits),
+                "language_source": "english_lexicon",
+            }
 
     return {
         "language": "code_switched_or_roman_urdu",

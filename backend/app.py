@@ -184,7 +184,8 @@ CORS(
             ]
         }
     },
-    allow_headers=["Authorization", "Content-Type"],
+    allow_headers=["Authorization", "Content-Type", "X-MindCare-Consent", "X-API-Key", "X-Request-ID"],
+    expose_headers=["X-Request-ID", "Retry-After"],
 )
 
 UPLOAD_FOLDER = inference.UPLOAD_DIR
@@ -1633,10 +1634,10 @@ def chat():
     data = request.get_json(silent=True) or {}
     import workspace_routes as _wr
     claims = _wr._extract_user_claims()
-    if not claims:
-        return jsonify({"error": "Sign in is required.", "status": "error"}), 401
 
     if data.get("patientId") is not None or data.get("mode") == "clinical_rag":
+        if not claims:
+            return jsonify({"error": "Sign in is required.", "status": "error"}), 401
         msg_text = str(data.get("message") or "").strip()
         patient_id = str(data.get("patientId") or "").strip()
         mode = data.get("mode")

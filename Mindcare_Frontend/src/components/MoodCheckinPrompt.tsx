@@ -76,7 +76,7 @@ export function MoodCheckinPrompt({ studentId, token, onClose }: MoodCheckinProm
     const form = new FormData();
     form.set('image', photo);
     try {
-      const response = await fetch('/api/v1/portal/mood-checkin', {
+      const response = await fetchFlask('/api/v1/portal/mood-checkin', {
         method: 'POST',
         headers: {
           ...(token ? { Authorization: `Bearer ${token}` } : {}),

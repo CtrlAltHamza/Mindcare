@@ -34,6 +34,7 @@ import { RoleGate } from './components/RoleGate';
 import { SanctuaryWorkspace } from './components/SanctuaryWorkspace';
 import { TopNavbar } from './components/TopNavbar';
 import type { TrackSubTab } from './components/WellnessTracks';
+import { fetchFlask, readLocalCache, writeLocalCache } from './utils/apiConfig';
 import type {
   AppointmentRecord,
   AssessmentRecord,
@@ -173,13 +174,17 @@ export default function App() {
   const loadBootstrap = useCallback(async () => {
     if (!authSession.token) return;
     try {
-      const res = await fetch('/api/bootstrap', {
+      const res = await fetchFlask('/api/bootstrap', {
         headers: { Authorization: `Bearer ${authSession.token}` },
-      });
+      }, { fallbackOnNotFound: true });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Could not load the local workspace.');
       setPatients(data.patients || []);
       setCounsellors(data.counsellors || []);
+      writeLocalCache('mindcare_bootstrap_cache', {
+        patients: data.patients || [],
+        counsellors: data.counsellors || [],
+      });
       if (data.patients?.length && !data.patients.some((p: UserProfile) => p.id === activePatientId)) {
         setActivePatientId(data.patients[0].id);
       }
@@ -190,7 +195,16 @@ export default function App() {
       // report view can say so instead of spinning forever.
       if (authSession.role === 'counsellor' && !(data.patients?.length)) setLoading(false);
     } catch (error) {
-      setWorkspaceError(error instanceof Error ? error.message : 'Could not load the local workspace.');
+      const cached = readLocalCache<{ patients?: UserProfile[]; counsellors?: UserProfile[] } | null>(
+        'mindcare_bootstrap_cache',
+        null
+      );
+      if (cached?.patients?.length) {
+        setPatients(cached.patients);
+        setCounsellors(cached.counsellors || []);
+      } else {
+        setWorkspaceError(error instanceof Error ? error.message : 'Could not load the local workspace.');
+      }
       setLoading(false);
     } finally {
       setBootstrapLoaded(true);
@@ -206,24 +220,30 @@ export default function App() {
     setWorkspaceError(null);
     const requestId = ++workspaceRequestRef.current;
     try {
-      const res = await fetch(`/api/patient/${pid}/workspace`, {
+      const res = await fetchFlask(`/api/patient/${pid}/workspace`, {
         headers: { Authorization: `Bearer ${authSession.token}` },
-      });
+      }, { fallbackOnNotFound: true });
       const data = await res.json().catch(() => ({}));
       if (requestId !== workspaceRequestRef.current) return;         // superseded by a newer request
       if (!res.ok) throw new Error(data.error || 'Could not load this student workspace.');
       if (!data.patient) throw new Error('The local API returned no student profile.');
+      const localScreenings = readLocalCache<ScreeningRecord[]>(`mindcare_screenings_${pid}`, []);
+      const serverScreenings = (data.screenings || []) as ScreeningRecord[];
+      const mergedScreenings = [
+        ...serverScreenings,
+        ...localScreenings.filter((ls) => !serverScreenings.some((ss) => ss.id === ls.id)),
+      ];
       setPatient(data.patient);
       setAssignedCounsellor(data.assignedCounsellor);
-      setScreenings(data.screenings || []);
-      const selected = data.screenings?.find(
+      setScreenings(mergedScreenings);
+      const selected = mergedScreenings.find(
         (record: ScreeningRecord) =>
           (record.reportId ?? record.id) === selectedScreeningIdRef.current
       );
       const firstKey = selected
         ? (selected.reportId ?? selected.id)
-        : data.screenings?.[0]
-          ? (data.screenings[0].reportId ?? data.screenings[0].id)
+        : mergedScreenings[0]
+          ? (mergedScreenings[0].reportId ?? mergedScreenings[0].id)
           : null;
       setSelectedScreeningId(firstKey || null);
       setAssessments(data.assessments || []);
@@ -232,10 +252,25 @@ export default function App() {
       setAppointments(data.appointments || []);
       setChatMessages(data.chatMessages || []);
       setWellnessLogs(data.wellnessLogs || []);
+      writeLocalCache(`mindcare_workspace_${pid}`, data);
     } catch (error) {
       if (requestId !== workspaceRequestRef.current) return;
-      setPatient(null);
-      setWorkspaceError(error instanceof Error ? error.message : 'Could not load this student workspace.');
+      const cached = readLocalCache<any>(`mindcare_workspace_${pid}`, null);
+      if (cached?.patient) {
+        setPatient(cached.patient);
+        setAssignedCounsellor(cached.assignedCounsellor || null);
+        setScreenings(cached.screenings || readLocalCache(`mindcare_screenings_${pid}`, []));
+        setAssessments(cached.assessments || []);
+        setMedications(cached.medications || []);
+        setTherapyPlans(cached.therapyPlans || []);
+        setAppointments(cached.appointments || []);
+        setChatMessages(cached.chatMessages || []);
+        setWellnessLogs(cached.wellnessLogs || []);
+        setWorkspaceError('Offline fallback active: showing cached workspace data while server wakes up.');
+      } else {
+        setPatient(null);
+        setWorkspaceError(error instanceof Error ? error.message : 'Could not load this student workspace.');
+      }
     } finally {
       if (requestId === workspaceRequestRef.current) setLoading(false);
     }
@@ -862,6 +897,7 @@ export default function App() {
                   <SanctuaryWorkspace
                     activeSubTab={sanctuarySubTab}
                     patient={patient}
+                    authToken={authSession.token}
                     wellnessLogs={wellnessLogs}
                     wellnessTrackFocus={wellnessTrackFocus}
                     autoStartBreathing={autoStartBreathing}

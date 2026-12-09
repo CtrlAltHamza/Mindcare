@@ -385,6 +385,18 @@ export interface WellnessTrackLog {
 
 export type ExerciseSlug = 'drop_shoulders' | 'look_away' | 'neck_tilt';
 
+export type MoodContextTag = 'Sleep' | 'Exams/Work' | 'Social' | 'Family' | 'Exercise';
+
+export interface MoodEntry {
+  id: string;
+  patientId: string;
+  mood: 'normal' | 'happy' | 'sad' | 'angry' | 'frustrated' | 'anxious' | 'neutral';
+  intensity: number;
+  contextTags: MoodContextTag[];
+  note: string;
+  createdAt: string;
+}
+
 export interface ExerciseVerifyResponse {
   verified: boolean;
   person_present: boolean;

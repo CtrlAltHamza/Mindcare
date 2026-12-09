@@ -103,10 +103,10 @@ export function CrisisSupportModal({
                   <p className="text-xs text-[#9AB0A5]">24/7 confidential Urdu &amp; English support</p>
                 </div>
                 <a
-                  href="tel:03174288665"
+                  href="tel:03117786264"
                   className="px-3 py-2 rounded-lg bg-emerald-600 text-white text-xs font-medium hover:bg-emerald-500 whitespace-nowrap shrink-0 flex items-center gap-1.5"
                 >
-                  <Phone className="w-3.5 h-3.5" /> 0317-4288665
+                  <Phone className="w-3.5 h-3.5" /> 0311-7786264
                 </a>
               </div>
               <div className="border-t border-[#1D2F27] pt-2 flex items-center justify-between gap-2">

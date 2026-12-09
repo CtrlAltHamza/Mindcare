@@ -2,9 +2,11 @@ import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import { CheckCircle2, Timer } from 'lucide-react';
 import type { AssessmentRecord, AssessmentType, UserProfile } from '../types/mindcare';
+import { fetchFlask } from '../utils/apiConfig';
 
 interface AssessmentSuiteProps {
   patient: UserProfile;
+  authToken?: string | null;
   assessments: AssessmentRecord[];
   onAssessmentSaved: (record: AssessmentRecord, triggerCrisis?: boolean) => void;
 }
@@ -68,6 +70,7 @@ const STROOP_COLORS = [
 
 export function AssessmentSuite({
   patient,
+  authToken,
   assessments,
   onAssessmentSaved,
 }: AssessmentSuiteProps) {
@@ -112,9 +115,12 @@ export function AssessmentSuite({
     setSubmitting(true);
     setErrorMsg(null);
     try {
-      const res = await fetch('/api/assessments', {
+      const res = await fetchFlask('/api/assessments', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
         body: JSON.stringify({
           patientId: patient.id,
           type: activeTab,
@@ -165,9 +171,12 @@ export function AssessmentSuite({
       const accuracyPct = Math.round((all.reduce((a, b) => a + b.correct, 0) / all.length) * 100);
       setSubmitting(true);
       try {
-        const res = await fetch('/api/assessments', {
+        const res = await fetchFlask('/api/assessments', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          },
           body: JSON.stringify({
             patientId: patient.id,
             type: 'STROOP',

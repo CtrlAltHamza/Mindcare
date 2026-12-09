@@ -14,11 +14,13 @@ import {
 } from 'lucide-react';
 import type { UserProfile, WellnessTrackLog, WellnessTrackType } from '../types/mindcare';
 import { GuidedExercisesVerifier } from './GuidedExercisesVerifier';
+import { fetchFlask } from '../utils/apiConfig';
 
 export type TrackSubTab = 'student' | 'gamer' | 'anxiety';
 
 interface WellnessTracksProps {
   patient: UserProfile;
+  authToken?: string | null;
   wellnessLogs: WellnessTrackLog[];
   initialTrack?: TrackSubTab;
   onRefreshWorkspace: () => Promise<void>;
@@ -34,6 +36,7 @@ const PMR_STEPS = [
 
 export function WellnessTracks({
   patient,
+  authToken,
   wellnessLogs,
   initialTrack = 'student',
   onRefreshWorkspace,
@@ -224,13 +227,24 @@ export function WellnessTracks({
     calmBefore?: number;
     calmAfter?: number;
   }) => {
-    await fetch('/api/wellness-logs', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ patientId: patient.id, ...payload }),
-    });
-    setFeedbackBanner(`Saved "${payload.title}" to your local Wellness History.`);
-    await onRefreshWorkspace();
+    try {
+      const res = await fetchFlask('/api/wellness-logs', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify({ patientId: patient.id, ...payload }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || 'Could not save wellness entry.');
+      }
+      setFeedbackBanner(`Saved "${payload.title}" to your local Wellness History.`);
+      await onRefreshWorkspace();
+    } catch (err) {
+      setFeedbackBanner(err instanceof Error ? err.message : 'Unable to save wellness log right now.');
+    }
   };
 
   const formatTimer = (sec: number) => {

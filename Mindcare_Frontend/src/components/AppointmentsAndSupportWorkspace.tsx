@@ -16,6 +16,8 @@ import { MyAppointmentsView } from './MyAppointmentsView';
 import { RequireCounsellorRole } from './RoleGate';
 import { SupportChatView } from './SupportChatView';
 import { AssessmentTrendChart } from './SvgCharts';
+import { MoodHistoryChart, MoodQuickLogger, getCachedMoodEntries } from './MoodHistoryChart';
+import { SessionWellnessSummary } from './SessionWellnessSummary';
 import { fetchFlask } from '../utils/apiConfig';
 import type {
   AssessmentRecord,
@@ -74,6 +76,8 @@ export function AppointmentsAndSupportWorkspace({
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [followupBusy, setFollowupBusy] = useState(false);
   const [followupSent, setFollowupSent] = useState(false);
+  const [moodRefreshKey, setMoodRefreshKey] = useState(0);
+  const [showSummaryExport, setShowSummaryExport] = useState(false);
 
   const handleLinkCounsellor = async (counsellorId: string) => {
     const res = await fetchFlask(`/api/patients/${patient.id}/link-counsellor`, {
@@ -120,7 +124,7 @@ export function AppointmentsAndSupportWorkspace({
     setFollowupBusy(true);
     setStatusBanner(null);
     try {
-      const res = await fetch(`/api/patients/${patient.id}/request-followup`, {
+      const res = await fetchFlask(`/api/patients/${patient.id}/request-followup`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -131,11 +135,16 @@ export function AppointmentsAndSupportWorkspace({
           note: 'Voluntary campus counsellor follow-up requested from Crisis Helplines view',
         }),
       });
-      if (res.ok) {
-        setFollowupSent(true);
-        setStatusBanner('Confidential campus counsellor follow-up request submitted.');
-        await onRefreshWorkspace();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setStatusBanner(data.error || 'Could not submit follow-up request.');
+        return;
       }
+      setFollowupSent(true);
+      setStatusBanner('Confidential campus counsellor follow-up request submitted.');
+      await onRefreshWorkspace();
+    } catch (err) {
+      setStatusBanner(err instanceof Error ? err.message : 'Unable to reach server for follow-up request.');
     } finally {
       setFollowupBusy(false);
     }
@@ -443,6 +452,7 @@ export function AppointmentsAndSupportWorkspace({
 
         <AssessmentSuite
           patient={patient}
+          authToken={authSession.token}
           assessments={assessments}
           onAssessmentSaved={(_, triggerCrisis) => {
             onRefreshWorkspace();
@@ -451,6 +461,34 @@ export function AppointmentsAndSupportWorkspace({
             }
           }}
         />
+
+        <MoodQuickLogger
+          patientId={patient.id}
+          token={authSession.token}
+          onLogged={() => setMoodRefreshKey((k) => k + 1)}
+        />
+        <MoodHistoryChart
+          patientId={patient.id}
+          token={authSession.token}
+          refreshKey={moodRefreshKey}
+        />
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={() => setShowSummaryExport((v) => !v)}
+            className="rounded-xl border border-[#C7DBCE] bg-[#FAF9F5] hover:bg-[#EAF3ED] px-4 py-2 text-xs font-semibold text-[#1F513B] transition-colors"
+          >
+            {showSummaryExport ? 'Hide Counselor Wellness Summary' : 'Export / Print Session & Wellness Summary'}
+          </button>
+        </div>
+        {showSummaryExport && (
+          <SessionWellnessSummary
+            patient={patient}
+            latestScreening={screenings[0] || null}
+            moodEntries={getCachedMoodEntries(patient.id)}
+            onClose={() => setShowSummaryExport(false)}
+          />
+        )}
       </div>
     );
   }

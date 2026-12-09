@@ -4,10 +4,12 @@ import { Check, Wind } from 'lucide-react';
 import { CalmSanctuaryView } from './CalmSanctuaryView';
 import { WellnessTracks, type TrackSubTab } from './WellnessTracks';
 import type { SanctuarySubTab, UserProfile, WellnessTrackLog } from '../types/mindcare';
+import { fetchFlask } from '../utils/apiConfig';
 
 interface SanctuaryWorkspaceProps {
   activeSubTab: SanctuarySubTab;
   patient: UserProfile;
+  authToken?: string | null;
   wellnessLogs: WellnessTrackLog[];
   wellnessTrackFocus?: TrackSubTab;
   autoStartBreathing?: boolean;
@@ -17,6 +19,7 @@ interface SanctuaryWorkspaceProps {
 export function SanctuaryWorkspace({
   activeSubTab,
   patient,
+  authToken,
   wellnessLogs,
   wellnessTrackFocus = 'student',
   autoStartBreathing = false,
@@ -65,25 +68,30 @@ export function SanctuaryWorkspace({
   const handleSaveCbtThought = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!cbtThought.trim() || !cbtReframe.trim()) return;
-    const res = await fetch('/api/therapy-plans', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        patientId: patient.id,
-        title: `CBT Reframe: ${cbtThought.slice(0, 42)}`,
-        modality: 'Cognitive Behavioral Reframing',
-        goals: `Thought: "${cbtThought}" -> Balanced view: "${cbtReframe}"`,
-        milestones: [
-          { id: 'cbt-1', text: 'Practice balanced self-statement when stress recurs', done: false },
-          { id: 'cbt-2', text: 'Complete 3 rounds of 4-6 calming exhale breathing', done: false },
-        ],
-      }),
-    });
-    if (res.ok) {
+    try {
+      const res = await fetchFlask('/api/wellness-logs', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify({
+          patientId: patient.id,
+          track: 'worry_jar',
+          title: `CBT Reframe: ${cbtThought.slice(0, 42)}`,
+          notes: `Thought: "${cbtThought}" -> Balanced view: "${cbtReframe}"`,
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || 'Could not save CBT Thought Reframe.');
+      }
       setCbtThought('');
       setCbtReframe('');
-      setStatusMsg('CBT Thought Reframe saved to your active therapy milestones.');
+      setStatusMsg('CBT Thought Reframe saved to your wellness history.');
       await onRefreshWorkspace();
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Unable to save CBT Thought Reframe.');
     }
   };
 
@@ -91,6 +99,7 @@ export function SanctuaryWorkspace({
     return (
       <WellnessTracks
         patient={patient}
+        authToken={authToken}
         wellnessLogs={wellnessLogs}
         initialTrack={wellnessTrackFocus}
         onRefreshWorkspace={onRefreshWorkspace}

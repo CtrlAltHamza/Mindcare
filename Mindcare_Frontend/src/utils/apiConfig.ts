@@ -1,8 +1,8 @@
-// Centralized Flask API base resolution so every component uses the same rules.
+// Centralized API base resolution so every component uses the same rules.
 //
 // Priority:
 //   1. Explicit user override saved in localStorage (set from the UI endpoint config).
-//   2. Build-time env (VITE_API_BASE / VITE_API_BASE_URL).
+//   2. Build-time env (VITE_API_BASE_URL / VITE_API_BASE / REACT_APP_API_URL).
 //   3. http://localhost:5000 fallback (the Flask ML backend).
 //
 // `fetchFlask` falls back to the same-origin Express server on network errors;
@@ -28,7 +28,11 @@ export function getFlaskApiBase(): string {
   }
   const envBase =
     ((import.meta as unknown as { env?: Record<string, string> }).env || {});
-  const fromEnv = envBase.VITE_API_BASE_URL || envBase.VITE_API_BASE || '';
+  const fromEnv =
+    envBase.VITE_API_BASE_URL ||
+    envBase.VITE_API_BASE ||
+    envBase.REACT_APP_API_URL ||
+    '';
   if (fromEnv && fromEnv.trim()) return normalizeBase(fromEnv);
   return DEFAULT_FLASK_API_BASE;
 }
@@ -41,6 +45,26 @@ export function setFlaskApiBaseOverride(value: string): void {
     else window.localStorage.removeItem(STORAGE_KEY);
   } catch {
     // Ignore storage access errors (private mode, etc.)
+  }
+}
+
+export function readLocalCache<T>(key: string, fallback: T): T {
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export function writeLocalCache<T>(key: string, value: T): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota or private-mode errors
   }
 }
 

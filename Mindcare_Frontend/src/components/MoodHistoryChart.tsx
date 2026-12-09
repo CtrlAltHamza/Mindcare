@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import type { MoodContextTag, MoodEntry } from '../types/mindcare';
-import { fetchFlask } from '../utils/apiConfig';
+import { fetchFlask, readLocalCache, writeLocalCache } from '../utils/apiConfig';
 
 const MOOD_ORDER: Record<string, number> = {
   angry: 1,
@@ -23,27 +23,37 @@ const MOOD_LABEL: Record<string, string> = {
 };
 
 const MOOD_COLOR: Record<string, string> = {
-  angry: '#F87171',
-  frustrated: '#F97316',
-  sad: '#3B82F6',
-  anxious: '#A78BFA',
-  neutral: '#94A3B8',
-  normal: '#94A3B8',
-  happy: '#34D399',
+  angry: '#DC2626',
+  frustrated: '#EA580C',
+  sad: '#2563EB',
+  anxious: '#7C3AED',
+  neutral: '#64748B',
+  normal: '#64748B',
+  happy: '#16A34A',
 };
 
 const CONTEXT_TAG_COLOR: Record<MoodContextTag, string> = {
-  Sleep: '#3B82F6',
-  'Exams/Work': '#F97316',
-  Social: '#34D399',
-  Family: '#A78BFA',
-  Exercise: '#22C55E',
+  Sleep: '#2563EB',
+  'Exams/Work': '#EA580C',
+  Social: '#059669',
+  Family: '#7C3AED',
+  Exercise: '#16A34A',
 };
+
+function cacheKey(patientId: string): string {
+  return `mindcare_mood_entries_${patientId}`;
+}
+
+export function getCachedMoodEntries(patientId: string): MoodEntry[] {
+  return readLocalCache<MoodEntry[]>(cacheKey(patientId), []);
+}
 
 interface MoodHistoryChartProps {
   patientId: string;
   token: string | null;
   entries?: MoodEntry[];
+  refreshKey?: number;
+  onEntriesLoaded?: (entries: MoodEntry[]) => void;
   className?: string;
 }
 
@@ -51,11 +61,13 @@ export function MoodHistoryChart({
   patientId,
   token,
   entries: entriesProp,
+  refreshKey = 0,
+  onEntriesLoaded,
   className = '',
 }: MoodHistoryChartProps) {
   const [entries, setEntries] = useState<MoodEntry[]>(entriesProp ?? []);
   const [loading, setLoading] = useState<boolean>(true);
-  const [error, setError] = useState<string | null>(null);
+  const [usingFallback, setUsingFallback] = useState<boolean>(false);
 
   const loadEntries = useCallback(async () => {
     if (!patientId) {
@@ -63,69 +75,52 @@ export function MoodHistoryChart({
       return;
     }
     setLoading(true);
-    setError(null);
+    setUsingFallback(false);
+    const cached = getCachedMoodEntries(patientId);
     try {
       const res = await fetchFlask(
         `/api/mood-entries?patientId=${encodeURIComponent(patientId)}`,
         {
           headers: token ? { Authorization: `Bearer ${token}` } : {},
         },
+        { fallbackOnNotFound: true }
       );
-      if (!res.ok) {
-        setError(`Could not load mood history (${res.status}).`);
-        setLoading(false);
-        return;
-      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         entries?: MoodEntry[];
       };
-      setEntries((data.entries ?? []).slice().sort((a, b) => a.createdAt.localeCompare(b.createdAt)));
+      const serverList = data.entries ?? [];
+      const merged = [
+        ...serverList,
+        ...cached.filter((c) => !serverList.some((s) => s.id === c.id)),
+      ].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      writeLocalCache(cacheKey(patientId), merged);
+      setEntries(merged);
+      onEntriesLoaded?.(merged);
     } catch {
-      setError('Mood history service is temporarily unavailable.');
+      const sorted = cached.slice().sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      setEntries(sorted);
+      onEntriesLoaded?.(sorted);
+      setUsingFallback(true);
     } finally {
       setLoading(false);
     }
-  }, [patientId, token]);
+  }, [onEntriesLoaded, patientId, token]);
 
   useEffect(() => {
-    void loadEntries();
-  }, [loadEntries]);
-
-  const addEntry = async (entry: Omit<MoodEntry, 'id' | 'createdAt' | 'patientId'>) => {
-    if (!patientId) return;
-    try {
-      const res = await fetchFlask('/api/mood-entries', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({ patientId, ...entry }),
-      });
-      if (!res.ok) throw new Error('Failed to save mood entry.');
-      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; entry?: MoodEntry };
-      const saved = data.entry;
-      if (saved) {
-        setEntries((prev) => [...prev, saved].sort((a, b) => a.createdAt.localeCompare(b.createdAt)));
-      }
-    } catch {
-      // Silent: UI remains usable; error surfaced by caller if needed.
+    if (entriesProp) {
+      setEntries(entriesProp);
+      setLoading(false);
+      return;
     }
-  };
+    void loadEntries();
+  }, [entriesProp, loadEntries, refreshKey]);
 
   if (loading) {
     return (
-      <div className={`rounded-xl border border-[#1F322A] bg-[#101B17]/90 p-8 text-center text-sm text-[#9DB1A6] ${className}`}>
+      <div className={`rounded-2xl border border-[#C7DBCE] bg-[#FAF9F5] p-6 text-center text-sm text-[#475569] ${className}`}>
         Loading mood history…
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <div className={`rounded-xl border border-rose-500/40 bg-rose-950/50 p-4 text-sm text-rose-200 ${className}`}>
-        {error}
       </div>
     );
   }
@@ -135,18 +130,20 @@ export function MoodHistoryChart({
 
   if (recent.length === 0) {
     return (
-      <section className={`rounded-xl border border-[#1F322A] bg-[#101B17]/90 p-6 ${className}`}>
-        <h3 className="text-sm font-semibold text-[#E6EFEA] mb-2">Mood History</h3>
-        <p className="text-xs text-[#839A8F]">No mood entries yet. Add a check-in below to start tracking.</p>
+      <section className={`rounded-2xl border border-[#C7DBCE] bg-[#FAF9F5] p-6 text-[#1E293B] ${className}`}>
+        <h3 className="text-sm font-semibold text-[#0F172A] mb-1">Mood Trend History</h3>
+        <p className="text-xs text-[#475569]">
+          No mood entries yet. Use the Quick Mood Check-In with context tags (Sleep, Exams/Work, Social, Family, Exercise) to track your trend.
+        </p>
       </section>
     );
   }
 
-  const width = 480;
-  const height = 160;
-  const padX = 44;
+  const width = 520;
+  const height = 175;
+  const padX = 76;
   const padY = 26;
-  const innerW = width - padX * 2;
+  const innerW = width - padX - 24;
   const innerH = height - padY * 2;
 
   const yForMood = (mood: string) => {
@@ -157,7 +154,7 @@ export function MoodHistoryChart({
   const xForIndex = (idx: number, total: number) =>
     total === 1 ? padX + innerW / 2 : padX + (idx / (total - 1)) * innerW;
 
-  const moodRows = ['Sad / Anxious', 'Neutral / Normal', 'Happy'];
+  const moodRows = ['High Strain', 'Low / Anxious', 'Neutral / Calm', 'Positive'];
 
   const linePoints = recent
     .map((e, i) => [xForIndex(i, recent.length), yForMood(e.mood)] as [number, number]);
@@ -167,26 +164,26 @@ export function MoodHistoryChart({
     .join(' ');
 
   return (
-    <section className={`rounded-xl border border-[#1F322A] bg-[#101B17]/90 p-5 ${className}`}>
+    <section className={`rounded-2xl border border-[#C7DBCE] bg-[#FAF9F5] text-[#1E293B] p-5 shadow-sm ${className}`}>
       <div className="flex items-start justify-between gap-3 mb-3">
         <div>
-          <h3 className="text-sm font-semibold text-[#E6EFEA]">Mood History</h3>
-          <p className="text-xs text-[#839A8F]">
-            Last {recent.length} entry{recent.length !== 1 ? 's' : ''} · {recent.length > 0 ? recent[recent.length - 1].mood : '—'}
+          <h3 className="text-sm font-semibold text-[#0F172A]">Mood Trend History</h3>
+          <p className="text-xs text-[#475569]">
+            Last {recent.length} check-in{recent.length !== 1 ? 's' : ''} · Latest:{' '}
+            <span className="font-medium capitalize">{recent[recent.length - 1].mood}</span>
+            {usingFallback ? ' · Saved locally on this device' : ''}
           </p>
         </div>
         <button
+          type="button"
           onClick={() => void loadEntries()}
-          className="flex items-center gap-1 rounded-lg border border-[#243A31] bg-[#0B1410] px-2.5 py-1 text-[10px] text-[#A9BEB3] hover:border-emerald-500/60"
+          className="rounded-lg border border-[#B7D3C0] bg-white px-2.5 py-1 text-[11px] font-medium text-[#1F513B] hover:bg-[#EAF3ED]"
         >
-          <svg className="w-3 h-3" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
-            <path d="M4 4v5h.582m15.356 2A8.001 8.001 0 0 4.582 9h.582M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-          </svg>
           Refresh
         </button>
       </div>
 
-      <div className="relative w-full h-[160px]">
+      <div className="relative w-full h-[175px]">
         <svg
           viewBox={`0 0 ${width} ${height}`}
           className="w-full h-full"
@@ -194,112 +191,75 @@ export function MoodHistoryChart({
           aria-label="Mood history trend over recent check-ins"
         >
           <defs>
-            <linearGradient id="moodGrad" x1="0" x2="0" y1="0" y2="1">
-              <stop offset="0%" stopColor="#34D399" stopOpacity="0.35" />
-              <stop offset="100%" stopColor="#34D399" stopOpacity="0.05" />
+            <linearGradient id="moodGradSage" x1="0" x2="0" y1="0" y2="1">
+              <stop offset="0%" stopColor="#2D6A4F" stopOpacity="0.24" />
+              <stop offset="100%" stopColor="#2D6A4F" stopOpacity="0.02" />
             </linearGradient>
           </defs>
 
-          {/* Grid lines */}
           {[0, 1, 2, 3].map((row) => {
             const y = padY + innerH - (row / 3) * innerH;
             return (
-              <line
-                key={row}
-                x1={padX}
-                y1={y}
-                x2={width - padX}
-                y2={y}
-                stroke="#233830"
-                className="print:stroke-slate-200"
-                strokeDasharray="3 3"
-                strokeWidth="1"
+              <g key={row}>
+                <line
+                  x1={padX}
+                  y1={y}
+                  x2={width - 24}
+                  y2={y}
+                  stroke="#DCE8DF"
+                  strokeDasharray="3 3"
+                  strokeWidth="1"
+                />
+                <text
+                  x={padX - 8}
+                  y={y + 3}
+                  textAnchor="end"
+                  fill="#64748B"
+                  className="font-mono-tabular text-[9px]"
+                >
+                  {moodRows[row]}
+                </text>
+              </g>
+            );
+          })}
+
+          {linePoints.length > 1 && (
+            <>
+              <path
+                d={`${linePath} L ${linePoints[linePoints.length - 1][0].toFixed(1)} ${height - padY} L ${linePoints[0][0].toFixed(1)} ${height - padY} Z`}
+                fill="url(#moodGradSage)"
               />
-            );
-          })}
-
-          {/* Area fill */}
-          {linePoints.length > 1 && (
-            <path
-              d={`${linePath} L ${linePoints[linePoints.length - 1][0].toFixed(1)} ${height - padY} L ${linePoints[0][0].toFixed(1)} ${height - padY} Z`}
-              fill="url(#moodGrad)"
-              className="print:fill-slate-200/20"
-            />
+              <path
+                d={linePath}
+                fill="none"
+                stroke="#2D6A4F"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </>
           )}
 
-          {/* Line */}
-          {linePoints.length > 1 && (
-            <path
-              d={linePath}
-              fill="none"
-              stroke="#34D399"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              className="print:stroke-emerald-600"
-            />
-          )}
-
-          {/* Axis labels Y */}
-          {moodRows.map((label, rowIdx) => {
-            const y = padY + innerH - (rowIdx / 2) * innerH;
-            return (
-              <text
-                key={label}
-                x={padX - 6}
-                y={y + 3}
-                textAnchor="end"
-                className="fill-[#839A8F] print:fill-slate-500 font-mono-tabular text-[9px]"
-              >
-                {label}
-              </text>
-            );
-          })}
-
-          {/* Points + context tag labels */}
           {recent.map((entry, i) => {
             const x = xForIndex(i, recent.length);
             const y = yForMood(entry.mood);
-            const color = MOOD_COLOR[entry.mood] ?? '#94A3B8';
+            const color = MOOD_COLOR[entry.mood] ?? '#64748B';
             const date = new Date(entry.createdAt).toLocaleDateString(undefined, {
               month: 'short',
               day: 'numeric',
             });
             return (
               <g key={entry.id}>
-                <circle
-                  cx={x}
-                  cy={y}
-                  r="4"
-                  fill={color}
-                  className="print:fill-slate-700"
-                  stroke="#0B1410"
-                  strokeWidth="1.5"
-                />
-                <text
-                  x={x}
-                  y={y - 8}
-                  textAnchor="middle"
-                  className={`fill-[#E6EFEA] print:fill-slate-900 font-mono-tabular text-[9px] font-semibold`}
-                >
+                <circle cx={x} cy={y} r="4.5" fill={color} stroke="#FAF9F5" strokeWidth="1.5" />
+                <text x={x} y={y - 8} textAnchor="middle" fill="#0F172A" className="font-mono-tabular text-[9px] font-semibold">
                   {MOOD_LABEL[entry.mood] ?? entry.mood}
                 </text>
                 {entry.contextTags.length > 0 && (
-                  <text
-                    x={x}
-                    y={y + 15}
-                    textAnchor="middle"
-                    className="fill-[#A9BEB3] print:fill-slate-600 font-mono-tabular text-[8px]"
-                  >
-                    {entry.contextTags.join(' · ')}
+                  <text x={x} y={y + 14} textAnchor="middle" fill="#475569" className="font-mono-tabular text-[8px]">
+                    {entry.contextTags.slice(0, 2).join(' · ')}
                   </text>
                 )}
-                <text
-                  x={x}
-                  y={height - 4}
-                  textAnchor="middle"
-                  className="fill-[#839A8F] print:fill-slate-500 font-mono-tabular text-[8px]"
-                >
+                <text x={x} y={height - 4} textAnchor="middle" fill="#64748B" className="font-mono-tabular text-[8px]">
                   {date}
                 </text>
               </g>
@@ -308,17 +268,13 @@ export function MoodHistoryChart({
         </svg>
       </div>
 
-      <div className="flex flex-wrap gap-2 mt-3 text-xs text-[#A9BEB3] print:text-slate-600">
-        <span className="flex items-center gap-1">
-          <span className="w-2 h-2 rounded-full bg-[#34D399]" /> Positive
-        </span>
-        <span className="flex items-center gap-1">
-          <span className="w-2 h-2 rounded-full bg-[#94A3B8]" /> Neutral
-        </span>
-        <span className="flex items-center gap-1">
-          <span className="w-2 h-2 rounded-full bg-[#3B82F6]" /> Low
-        </span>
-        <span className="text-[9px] font-medium text-[#6B7A80] print:text-slate-500">Context tags shown beneath each point</span>
+      <div className="flex flex-wrap items-center gap-3 mt-2 text-[11px] text-[#475569]">
+        {(Object.keys(CONTEXT_TAG_COLOR) as MoodContextTag[]).map((tag) => (
+          <span key={tag} className="inline-flex items-center gap-1">
+            <span className="w-2 h-2 rounded-full" style={{ backgroundColor: CONTEXT_TAG_COLOR[tag] }} />
+            {tag}
+          </span>
+        ))}
       </div>
     </section>
   );
@@ -343,17 +299,14 @@ export function MoodContextTagPicker({
             key={tag}
             type="button"
             onClick={() => {
-              if (active) {
-                onChange(value.filter((t) => t !== tag));
-              } else {
-                onChange([...value, tag]);
-              }
+              if (active) onChange(value.filter((t) => t !== tag));
+              else onChange([...value, tag]);
             }}
             aria-pressed={active}
             className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
               active
-                ? 'border-emerald-500 bg-emerald-950/40 text-emerald-200'
-                : 'border-[#385448] bg-[#0B1410] text-[#8EA499] hover:border-emerald-500/60 hover:text-emerald-200'
+                ? 'border-[#2D6A4F] bg-[#2D6A4F] text-white'
+                : 'border-[#C7DBCE] bg-white text-[#334155] hover:border-[#2D6A4F]'
             }`}
           >
             {tag}
@@ -371,19 +324,19 @@ export function MoodQuickLogger({
 }: {
   patientId: string;
   token: string | null;
-  onLogged?: () => void;
+  onLogged?: (entry: MoodEntry) => void;
 }) {
   const [mood, setMood] = useState<'normal' | 'happy' | 'sad' | 'angry' | 'frustrated' | 'anxious' | 'neutral'>('neutral');
   const [tags, setTags] = useState<MoodContextTag[]>([]);
   const [note, setNote] = useState('');
   const [intensity, setIntensity] = useState(3);
   const [busy, setBusy] = useState(false);
-  const [saved, setSaved] = useState(false);
+  const [savedMsg, setSavedMsg] = useState<string | null>(null);
 
   const MOODS: Array<{ id: typeof mood; label: string; icon: string }> = [
     { id: 'happy', label: 'Happy', icon: '😊' },
-    { id: 'normal', label: 'Normal', icon: '😐' },
-    { id: 'sad', label: 'Sad', icon: '😢' },
+    { id: 'normal', label: 'Calm / Neutral', icon: '😌' },
+    { id: 'sad', label: 'Low / Sad', icon: '😔' },
     { id: 'anxious', label: 'Anxious', icon: '😰' },
     { id: 'frustrated', label: 'Frustrated', icon: '😤' },
     { id: 'angry', label: 'Angry', icon: '😠' },
@@ -391,36 +344,65 @@ export function MoodQuickLogger({
 
   const submit = async () => {
     setBusy(true);
+    setSavedMsg(null);
+    const localFallbackEntry: MoodEntry = {
+      id: `mood-local-${Date.now()}`,
+      patientId,
+      mood,
+      intensity,
+      contextTags: tags,
+      note: note.trim(),
+      createdAt: new Date().toISOString(),
+    };
+
     try {
-      await fetchFlask('/api/mood-entries', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      const res = await fetchFlask(
+        '/api/mood-entries',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({
+            patientId,
+            mood,
+            contextTags: tags,
+            note: note.trim(),
+            intensity,
+          }),
         },
-        body: JSON.stringify({
-          patientId,
-          mood,
-          contextTags: tags,
-          note,
-          intensity,
-        }),
-      });
-      setSaved(true);
-      if (onLogged) onLogged();
-      setTimeout(() => setSaved(false), 1500);
+        { fallbackOnNotFound: true }
+      );
+      const data = (await res.json().catch(() => ({}))) as { entry?: MoodEntry };
+      const finalEntry = res.ok && data.entry ? data.entry : localFallbackEntry;
+      const prev = getCachedMoodEntries(patientId);
+      writeLocalCache(cacheKey(patientId), [...prev, finalEntry]);
+      setNote('');
+      setTags([]);
+      setSavedMsg(res.ok ? 'Mood entry saved.' : 'Saved locally (offline fallback).');
+      onLogged?.(finalEntry);
     } catch {
-      // Silent
+      const prev = getCachedMoodEntries(patientId);
+      writeLocalCache(cacheKey(patientId), [...prev, localFallbackEntry]);
+      setNote('');
+      setTags([]);
+      setSavedMsg('Saved locally (offline fallback).');
+      onLogged?.(localFallbackEntry);
     } finally {
       setBusy(false);
+      window.setTimeout(() => setSavedMsg(null), 2500);
     }
   };
 
   return (
-    <section className="rounded-xl border border-[#1F322A] bg-[#101B17]/90 p-4 space-y-4">
-      <h3 className="text-sm font-semibold text-[#E6EFEA]">Quick Mood Check-In</h3>
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
+    <section className="rounded-2xl border border-[#C7DBCE] bg-[#FAF9F5] text-[#1E293B] p-5 shadow-sm space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold text-[#0F172A]">Quick Mood &amp; Context Check-In</h3>
+        {savedMsg && <span className="text-xs font-medium text-[#2D6A4F]">{savedMsg}</span>}
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
           {MOODS.map((m) => (
             <button
               key={m.id}
@@ -429,8 +411,8 @@ export function MoodQuickLogger({
               aria-pressed={mood === m.id}
               className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
                 mood === m.id
-                  ? 'border-emerald-500 bg-emerald-950/40 text-emerald-200'
-                  : 'border-[#385448] bg-[#0B1410] text-[#8EA499] hover:border-emerald-500/60 hover:text-emerald-200'
+                  ? 'border-[#2D6A4F] bg-[#2D6A4F] text-white'
+                  : 'border-[#C7DBCE] bg-white text-[#334155] hover:border-[#2D6A4F]'
               }`}
             >
               {m.icon} {m.label}
@@ -438,39 +420,38 @@ export function MoodQuickLogger({
           ))}
         </div>
         <div className="flex items-center gap-2">
-          <span className="text-xs text-[#839A8F]">Intensity</span>
+          <span className="text-xs text-[#475569]">Intensity</span>
           <input
             type="range"
             min="1"
             max="5"
             value={intensity}
             onChange={(e) => setIntensity(Number(e.target.value))}
-            className="w-24 accent-emerald-500"
+            className="w-24 accent-[#2D6A4F]"
           />
-          <span className="text-xs font-mono-tabular text-[#A9BEB3]">{intensity}</span>
+          <span className="text-xs font-mono-tabular font-semibold text-[#0F172A]">{intensity}/5</span>
         </div>
       </div>
-      <MoodContextTagPicker value={tags} onChange={setTags} />
-      <div className="relative">
-        <textarea
-          value={note}
-          onChange={(e) => setNote(e.target.value)}
-          placeholder="Optional note (e.g. 'late-night studying', 'family call')"
-          rows={2}
-          className="w-full rounded-lg border border-[#243A31] bg-[#0B1410] px-2.5 py-1.5 text-xs text-[#E6EFEA] focus:border-emerald-500/60 focus:outline-none resize-none"
-        />
+
+      <div className="space-y-1.5">
+        <p className="text-xs font-medium text-[#475569]">Quick Context Tags</p>
+        <MoodContextTagPicker value={tags} onChange={setTags} />
       </div>
+
+      <textarea
+        value={note}
+        onChange={(e) => setNote(e.target.value)}
+        placeholder="Optional note (e.g., 'late-night exam prep', 'slept 5 hours', 'talked with family')"
+        rows={2}
+        className="w-full rounded-xl border border-[#C7DBCE] bg-white px-3 py-2 text-xs text-[#1E293B] placeholder:text-[#64748B] focus:border-[#2D6A4F] focus:outline-none resize-none"
+      />
       <button
         type="button"
         onClick={submit}
         disabled={busy}
-        className={`rounded-lg px-4 py-2 text-sm font-medium transition-colors ${
-          busy
-            ? 'bg-[#385448] text-[#8EA499] cursor-not-allowed opacity-70'
-            : 'bg-emerald-600 text-white hover:bg-emerald-500'
-        }`}
+        className="rounded-xl bg-[#2D6A4F] hover:bg-[#23543E] disabled:opacity-60 px-4 py-2 text-xs font-semibold text-white transition-colors"
       >
-        {busy ? 'Saving…' : saved ? 'Saved ✓' : 'Log Mood'}
+        {busy ? 'Saving…' : 'Log Mood Entry'}
       </button>
     </section>
   );

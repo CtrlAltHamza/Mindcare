@@ -199,6 +199,8 @@ def require_verified_user(fn):
 
 @workspace_bp.before_request
 def _authenticate_workspace_request():
+    from flask import current_app
+
     if request.method == "OPTIONS":
         return None
     if request.path in {
@@ -207,6 +209,14 @@ def _authenticate_workspace_request():
         "/api/v1/auth/student-enroll",
         "/api/v1/auth/student-login",
     }:
+        return None
+    # Allow legacy portal_db requests (without Bearer auth) to fall through to app.py's
+    # portal_bootstrap / portal_create_appointment / portal_list_appointments when mounted on main app.
+    if (
+        request.path in {"/api/v1/portal/bootstrap", "/api/v1/portal/appointments"}
+        and "Authorization" not in request.headers
+        and "portal_bootstrap" in current_app.view_functions
+    ):
         return None
     claims = _extract_user_claims()
     if not claims:
@@ -436,6 +446,16 @@ def _ensure_workspace_tables(conn) -> None:
             notes TEXT DEFAULT '',
             calm_before INTEGER,
             calm_after INTEGER,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS workspace_mood_entries (
+            id TEXT PRIMARY KEY,
+            patient_id TEXT NOT NULL,
+            mood TEXT NOT NULL,
+            intensity INTEGER NOT NULL DEFAULT 3,
+            context_tags_json TEXT NOT NULL DEFAULT '[]',
+            note TEXT DEFAULT '',
             created_at TEXT NOT NULL
         );
         """
@@ -2102,8 +2122,15 @@ def update_workspace_appointment(appointment_id: str):
 
 @workspace_bp.route("/api/v1/portal/appointments", methods=["GET", "POST"])
 def workspace_portal_appointments():
+    from flask import current_app
+
     claims = _extract_user_claims()
     if not claims:
+        if "Authorization" not in request.headers:
+            if request.method == "POST" and "portal_create_appointment" in current_app.view_functions:
+                return current_app.view_functions["portal_create_appointment"]()
+            if request.method == "GET" and "portal_list_appointments" in current_app.view_functions:
+                return current_app.view_functions["portal_list_appointments"]()
         return _json_err("Sign in is required.", 401)
     if request.method == "POST":
         return create_workspace_appointment()
@@ -2145,8 +2172,12 @@ def workspace_portal_appointments():
 
 @workspace_bp.route("/api/v1/portal/bootstrap", methods=["GET"])
 def workspace_portal_bootstrap():
+    from flask import current_app
+
     claims = _extract_user_claims()
     if not claims:
+        if "Authorization" not in request.headers and "portal_bootstrap" in current_app.view_functions:
+            return current_app.view_functions["portal_bootstrap"]()
         return _json_err("Sign in is required.", 401)
 
     user_id_param = (request.args.get("user_id") or "").strip()
@@ -2240,3 +2271,84 @@ def workspace_counsellor_caseload(counsellor_id: str):
             "counsellor": _map_user(c_row),
             "caseload": [t[2] for t in enriched],
         })
+
+
+@workspace_bp.route("/api/mood-entries", methods=["GET", "POST"])
+def workspace_mood_entries():
+    claims = getattr(request, "auth_claims", None) or _extract_user_claims()
+    if not claims:
+        return _json_err("Sign in is required.", 401)
+
+    if request.method == "GET":
+        raw_patient_id = (request.args.get("patientId") or "").strip() or str(claims.get("sub") or "")
+        with portal_db.get_connection() as conn:
+            _ensure_workspace_tables(conn)
+            resolved_id = _resolve_patient_id(conn, raw_patient_id)
+            if not _authorize_patient_scope(conn, claims, resolved_id):
+                return _json_err("You cannot access this student's mood entries.", 403)
+            rows = conn.execute(
+                """
+                SELECT id, patient_id, mood, intensity, context_tags_json, note, created_at
+                FROM workspace_mood_entries
+                WHERE patient_id = ?
+                ORDER BY created_at ASC
+                """,
+                (resolved_id,),
+            ).fetchall()
+        entries = []
+        for row in rows:
+            try:
+                tags = json.loads(row["context_tags_json"] or "[]")
+            except (TypeError, ValueError):
+                tags = []
+            entries.append({
+                "id": row["id"],
+                "patientId": row["patient_id"],
+                "mood": row["mood"],
+                "intensity": int(row["intensity"] or 3),
+                "contextTags": tags if isinstance(tags, list) else [],
+                "note": row["note"] or "",
+                "createdAt": row["created_at"],
+            })
+        return jsonify({"ok": True, "entries": entries})
+
+    body = request.get_json(silent=True) or {}
+    raw_patient_id = str(body.get("patientId") or claims.get("sub") or "").strip()
+    mood = str(body.get("mood") or "neutral").strip().lower()
+    if not raw_patient_id:
+        return _json_err("patientId is required.", 400)
+    try:
+        intensity = max(1, min(5, int(body.get("intensity", 3))))
+    except (TypeError, ValueError):
+        intensity = 3
+    raw_tags = body.get("contextTags")
+    tags = [str(t) for t in raw_tags] if isinstance(raw_tags, list) else []
+    note = str(body.get("note") or "").strip()
+    entry_id = f"mood-{uuid.uuid4().hex[:8]}"
+    created_at = _now_iso()
+
+    with portal_db.get_connection() as conn:
+        _ensure_workspace_tables(conn)
+        resolved_id = _resolve_patient_id(conn, raw_patient_id)
+        if claims.get("role") != "patient" or str(claims.get("sub")) != resolved_id:
+            return _json_err("You can only log mood entries for your own student record.", 403)
+        conn.execute(
+            """
+            INSERT INTO workspace_mood_entries
+                (id, patient_id, mood, intensity, context_tags_json, note, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (entry_id, resolved_id, mood, intensity, json.dumps(tags), note, created_at),
+        )
+    return jsonify({
+        "ok": True,
+        "entry": {
+            "id": entry_id,
+            "patientId": resolved_id,
+            "mood": mood,
+            "intensity": intensity,
+            "contextTags": tags,
+            "note": note,
+            "createdAt": created_at,
+        },
+    })

@@ -37,7 +37,16 @@ db.exec(`
     student_id TEXT PRIMARY KEY,
     token_hash TEXT NOT NULL,
     expires_at TEXT NOT NULL
-  )
+  );
+  CREATE TABLE IF NOT EXISTS mood_entries (
+    id TEXT PRIMARY KEY,
+    patient_id TEXT NOT NULL,
+    mood TEXT NOT NULL,
+    intensity INTEGER NOT NULL DEFAULT 3,
+    context_tags_json TEXT NOT NULL DEFAULT '[]',
+    note TEXT DEFAULT '',
+    created_at TEXT NOT NULL
+  );
 `);
 
 const app = express();
@@ -1603,6 +1612,59 @@ app.post('/api/chat', (req, res, next) => {
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message || 'Support chat failed' });
+  }
+});
+
+// Mood Entries with Quick Context Tags
+app.get('/api/mood-entries', requirePatientScope((req) => req.query?.patientId), (req, res) => {
+  try {
+    const patientId = String(req.query?.patientId || '').trim();
+    const rows = db.prepare(
+      'SELECT id, patient_id, mood, intensity, context_tags_json, note, created_at FROM mood_entries WHERE patient_id = ? ORDER BY created_at ASC'
+    ).all(patientId) as any[];
+    const entries = rows.map((row) => ({
+      id: row.id,
+      patientId: row.patient_id,
+      mood: row.mood,
+      intensity: Number(row.intensity || 3),
+      contextTags: JSON.parse(row.context_tags_json || '[]'),
+      note: row.note || '',
+      createdAt: row.created_at,
+    }));
+    res.json({ ok: true, entries });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to load mood entries' });
+  }
+});
+
+app.post('/api/mood-entries', requirePatientScope((req) => req.body?.patientId, ['patient']), (req, res) => {
+  try {
+    const { patientId, mood, intensity, contextTags, note } = req.body || {};
+    if (!patientId || !mood) {
+      return res.status(400).json({ error: 'patientId and mood are required' });
+    }
+    const id = `mood-${crypto.randomUUID().slice(0, 8)}`;
+    const createdAt = new Date().toISOString();
+    const clampedIntensity = Math.max(1, Math.min(5, Number(intensity) || 3));
+    const tags = Array.isArray(contextTags) ? contextTags.map(String) : [];
+    const safeNote = String(note || '').trim();
+    db.prepare(
+      'INSERT INTO mood_entries (id, patient_id, mood, intensity, context_tags_json, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    ).run(id, String(patientId), String(mood).toLowerCase(), clampedIntensity, JSON.stringify(tags), safeNote, createdAt);
+    res.json({
+      ok: true,
+      entry: {
+        id,
+        patientId: String(patientId),
+        mood: String(mood).toLowerCase(),
+        intensity: clampedIntensity,
+        contextTags: tags,
+        note: safeNote,
+        createdAt,
+      },
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to save mood entry' });
   }
 });
 

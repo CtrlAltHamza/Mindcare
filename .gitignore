@@ -124,6 +124,33 @@ __pycache__/
 
 !.gitattributes
 
+# Local-only cleanup archive and generated/runtime state
+unused/
+venv/
+.venv/
+env/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+node_modules/
+dist/
+build/
+.vite/
+*.log
+.env
+.env.local
+*.tmp
+*.bak
+uploads/
+!uploads/
+uploads/*
+!uploads/.gitkeep
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
 
 # Binaries, tunnel tools, and large CSVs
 cloudflared.exe

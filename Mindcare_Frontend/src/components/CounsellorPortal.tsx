@@ -226,7 +226,7 @@ export function CounsellorPortal({
   }, [authToken, buildHeaders, selectedStudentId]);
 
   const handleAlertAction = async (alertId: string, status: 'acknowledged' | 'resolved') => {
-    const res = await fetch(`/api/alerts/${alertId}`, {
+    const res = await fetchFlask(`/api/alerts/${alertId}`, {
       method: 'PATCH',
       headers: buildHeaders(true),
       body: JSON.stringify({ status }),
