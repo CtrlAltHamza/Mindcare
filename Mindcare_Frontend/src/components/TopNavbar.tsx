@@ -117,7 +117,7 @@ export function TopNavbar({
             )}
           </div>
 
-          {isCounsellor ? (
+          {true ? (
             <button
               type="button"
               onClick={onLogoutCounsellor}

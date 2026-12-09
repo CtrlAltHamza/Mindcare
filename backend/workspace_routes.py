@@ -623,89 +623,70 @@ def student_enroll():
     import re
 
     body = request.get_json(silent=True) or {}
-    raw_key = body.get("enrollmentKey")
-    normalized_key = raw_key.strip() if isinstance(raw_key, str) else ""
     normalized_email = str(body.get("email") or "").strip().lower()
     password = body.get("password")
-    if not normalized_key or not re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]+$", normalized_email):
-        return _json_err("A valid invitation code and email address are required.", 400)
-    if not isinstance(password, str) or len(password) < 12:
-        return _json_err("Password must be at least 12 characters.", 400)
+    raw_name = body.get("name")
 
-    token_hash = hashlib.sha256(normalized_key.encode("utf-8")).hexdigest()
+    if not re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]+$", normalized_email):
+        return _json_err("A valid email address is required.", 400)
+    if not isinstance(password, str) or len(password) < 8:
+        return _json_err("Password must be at least 8 characters.", 400)
+
     now_iso = _now_iso()
-
     with portal_db.get_connection() as conn:
         _ensure_workspace_tables(conn)
-        existing_token_user = conn.execute(
-            """
-            SELECT u.* FROM workspace_users u
-            JOIN student_enrollment_tokens t ON t.student_id = u.id
-            WHERE lower(u.email) = ? AND u.role = 'patient' AND u.password_hash IS NULL
-              AND t.token_hash = ? AND t.expires_at > ?
-            """,
-            (normalized_email, token_hash, now_iso),
+        existing = conn.execute(
+            "SELECT * FROM workspace_users WHERE lower(email) = ?",
+            (normalized_email,),
         ).fetchone()
 
-        if existing_token_user:
-            uid = existing_token_user["id"]
-            cur = conn.execute(
+        if existing is not None:
+            if existing["role"] != "patient":
+                return _json_err("An account with this email already exists.", 409)
+            if existing["password_hash"]:
+                return _json_err("An account with this email already exists. Please sign in.", 409)
+            uid = existing["id"]
+            conn.execute(
                 "UPDATE workspace_users SET password_hash = ? WHERE id = ? AND password_hash IS NULL",
                 (_hash_password(password), uid),
             )
-            if cur.rowcount != 1:
-                return _json_err("This invitation has already been used.", 401)
-            conn.execute("DELETE FROM student_enrollment_tokens WHERE student_id = ?", (uid,))
         else:
-            configured_key = _get_student_enrollment_key()
-            if not configured_key or not hmac.compare_digest(normalized_key, configured_key):
-                return _json_err("Invitation code or email is invalid or expired.", 401)
-
-            existing_user = conn.execute(
-                "SELECT * FROM workspace_users WHERE lower(email) = ?",
-                (normalized_email,),
+            default_counsellor = _default_counsellor_row(conn)
+            max_ws = conn.execute(
+                "SELECT COALESCE(MAX(numeric_id), 0) FROM workspace_users"
+            ).fetchone()[0]
+            has_users_table = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'"
             ).fetchone()
-            if existing_user:
-                if existing_user["role"] == "patient" and not existing_user["password_hash"]:
-                    uid = existing_user["id"]
-                    cur = conn.execute(
-                        "UPDATE workspace_users SET password_hash = ? WHERE id = ? AND password_hash IS NULL",
-                        (_hash_password(password), uid),
-                    )
-                    if cur.rowcount != 1:
-                        return _json_err("An account with this email already exists.", 409)
-                    conn.execute("DELETE FROM student_enrollment_tokens WHERE student_id = ?", (uid,))
-                else:
-                    return _json_err("An account with this email already exists.", 409)
-            else:
-                default_counsellor = _default_counsellor_row(conn)
-                max_ws = conn.execute("SELECT COALESCE(MAX(numeric_id), 0) FROM workspace_users").fetchone()[0]
-                has_users_table = conn.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'"
-                ).fetchone()
-                max_u = (
-                    conn.execute("SELECT COALESCE(MAX(id), 0) FROM users").fetchone()[0]
-                    if has_users_table else 0
-                )
-                next_num = max(int(max_ws or 0), int(max_u or 0), 6) + 1
-                raw_name = re.sub(r"[._-]+", " ", normalized_email.split("@")[0]).strip().title() or "Student"
-                uid = f"student-{uuid.uuid4().hex[:8]}"
-                conn.execute(
-                    """
-                    INSERT INTO workspace_users (
-                        id, numeric_id, name, email, role, assigned_counsellor_id, password_hash, created_at
-                    ) VALUES (?, ?, ?, ?, 'patient', ?, ?, ?)
-                    """,
-                    (
-                        uid,
-                        next_num,
-                        raw_name,
-                        normalized_email,
-                        default_counsellor["id"] if default_counsellor else None,
-                        _hash_password(password),
-                        now_iso,
-                    ),
-                )
+            max_u = (
+                conn.execute("SELECT COALESCE(MAX(id), 0) FROM users").fetchone()[0]
+                if has_users_table
+                else 0
+            )
+            next_num = max(int(max_ws or 0), int(max_u or 0), 6) + 1
+            name = (
+                str(raw_name).strip()
+                if isinstance(raw_name, str) and raw_name.strip()
+                else re.sub(r"[._-]+", " ", normalized_email.split("@")[0]).strip().title()
+                or "Student"
+            )
+            uid = f"student-{uuid.uuid4().hex[:8]}"
+            conn.execute(
+                """
+                INSERT INTO workspace_users (
+                    id, numeric_id, name, email, role, assigned_counsellor_id, password_hash, created_at
+                ) VALUES (?, ?, ?, ?, 'patient', ?, ?, ?)
+                """,
+                (
+                    uid,
+                    next_num,
+                    name,
+                    normalized_email,
+                    default_counsellor["id"] if default_counsellor else None,
+                    _hash_password(password),
+                    now_iso,
+                ),
+            )
 
         user_row = conn.execute("SELECT * FROM workspace_users WHERE id = ?", (uid,)).fetchone()
         _ensure_portal_student_row(conn, user_row)

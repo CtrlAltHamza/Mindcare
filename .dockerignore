@@ -1,0 +1,5 @@
+**
+!backend_railway
+!backend_railway/**
+backend_railway/**/__pycache__/
+backend_railway/**/*.pyc

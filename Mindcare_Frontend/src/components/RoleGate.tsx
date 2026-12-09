@@ -19,7 +19,6 @@ export function RoleGate({
   const [studentMode, setStudentMode] = useState<'login' | 'enroll'>('login');
   const [studentEmail, setStudentEmail] = useState('');
   const [studentPassword, setStudentPassword] = useState('');
-  const [enrollmentKey, setEnrollmentKey] = useState('');
   const [studentError, setStudentError] = useState<string | null>(null);
   const [studentLoading, setStudentLoading] = useState(false);
 
@@ -29,7 +28,7 @@ export function RoleGate({
     setStudentError(null);
     const body = studentMode === 'login'
       ? { email: studentEmail, password: studentPassword }
-      : { email: studentEmail, password: studentPassword, enrollmentKey };
+      : { email: studentEmail, password: studentPassword };
     const expressAuthOrigin =
       typeof window !== 'undefined' && window.location.port === '3000'
         ? ''
@@ -133,17 +132,6 @@ export function RoleGate({
               </div>
 
               <form onSubmit={submitStudentAuth} className="space-y-3 pt-2">
-                {studentMode === 'enroll' && (
-                  <input
-                      aria-label="Enrollment key"
-                      required
-                      type="password"
-                      value={enrollmentKey}
-                      onChange={(e) => setEnrollmentKey(e.target.value)}
-                      placeholder="Single-use student invitation code"
-                      className="w-full rounded-xl border border-[#243A31] bg-[#0B1410] px-3.5 py-2.5 text-sm text-[#F0F7F4]"
-                    />
-                )}
                 <input
                   aria-label="Student email"
                   autoComplete="email"
@@ -158,11 +146,11 @@ export function RoleGate({
                   aria-label="Password"
                   autoComplete={studentMode === 'login' ? 'current-password' : 'new-password'}
                   required
-                  minLength={studentMode === 'enroll' ? 12 : undefined}
+                  minLength={studentMode === 'enroll' ? 8 : undefined}
                   type="password"
                   value={studentPassword}
                   onChange={(e) => setStudentPassword(e.target.value)}
-                  placeholder={studentMode === 'enroll' ? 'Password (12+ characters)' : 'Password'}
+                  placeholder={studentMode === 'enroll' ? 'Password (8+ characters)' : 'Password'}
                   className="w-full rounded-xl border border-[#243A31] bg-[#0B1410] px-3.5 py-2.5 text-sm text-[#F0F7F4]"
                 />
                 {studentError && <p role="alert" className="text-xs text-rose-300">{studentError}</p>}
@@ -181,7 +169,14 @@ export function RoleGate({
                   }}
                   className="w-full text-xs text-emerald-300 underline underline-offset-2"
                 >
-                  {studentMode === 'login' ? 'New student? Enroll with a key' : 'Already enrolled? Sign in'}
+                  {studentMode === 'login' ? 'New student? Create an account' : 'Already have an account? Sign in'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPortalMode('counsellor_login')}
+                  className="w-full text-xs text-emerald-300 underline underline-offset-2"
+                >
+                  Counsellor / Staff? Sign in here
                 </button>
               </form>
             </div>
