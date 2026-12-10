@@ -61,7 +61,7 @@ export function RoleGate({
     setStudentLoading(true);
     setStudentError(null);
     try {
-      const response = await fetchFlask(`/api/v1/auth/${studentMode === 'signup' ? 'student-register' : 'student-login'}`, {
+      const response = await fetchFlask(`/api/v1/auth/${studentMode === 'signup' ? 'student-enroll' : 'student-login'}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: studentName, email: studentEmail, password: studentPassword }),
