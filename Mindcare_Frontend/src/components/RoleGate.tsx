@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { KeyRound, Lock, ShieldCheck, Stethoscope, UserCheck } from 'lucide-react';
 import type { AuthSession, UserProfile } from '../types/mindcare';
+import { DEFAULT_FLASK_API_BASE, fetchFlask, getFlaskApiBase, setFlaskApiBaseOverride } from '../utils/apiConfig';
 
 async function readApiResponse(response: Response): Promise<Record<string, any>> {
   const body = await response.text();
@@ -33,17 +34,38 @@ export function RoleGate({
   const [studentMode, setStudentMode] = useState<'login' | 'signup'>('login');
   const [studentError, setStudentError] = useState<string | null>(null);
   const [studentLoading, setStudentLoading] = useState(false);
+  const [apiBase, setApiBase] = useState(() => getFlaskApiBase());
+  const [apiBaseNotice, setApiBaseNotice] = useState<string | null>(null);
+
+  const saveApiBase = (event: React.FormEvent) => {
+    event.preventDefault();
+    const value = apiBase.trim().replace(/\/$/, '');
+    if (value) {
+      try {
+        const parsed = new URL(value);
+        if (parsed.protocol !== 'https:' && parsed.hostname !== 'localhost' && parsed.hostname !== '127.0.0.1') {
+          throw new Error('Use an HTTPS URL for a remote backend.');
+        }
+      } catch (error) {
+        setApiBaseNotice(error instanceof Error ? error.message : 'Enter a valid backend URL.');
+        return;
+      }
+    }
+    setFlaskApiBaseOverride(value);
+    setApiBase(value || DEFAULT_FLASK_API_BASE);
+    setApiBaseNotice(value ? 'Backend URL saved in this browser.' : 'Using the default backend for this site.');
+  };
 
   const submitStudentAuth = async (event: React.FormEvent) => {
     event.preventDefault();
     setStudentLoading(true);
     setStudentError(null);
     try {
-      const response = await fetch(`/api/v1/auth/${studentMode === 'signup' ? 'student-register' : 'student-login'}`, {
+      const response = await fetchFlask(`/api/v1/auth/${studentMode === 'signup' ? 'student-register' : 'student-login'}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: studentName, email: studentEmail, password: studentPassword }),
-      });
+      }, { fallbackOnNetworkError: false });
       const result = await readApiResponse(response);
       if (!response.ok) throw new Error(result.error || 'Could not verify student account.');
       const profile = result.patient as UserProfile;
@@ -115,6 +137,37 @@ export function RoleGate({
             Students receive calm, non-technical self-check-ins, pose-verified exercises, and private support. Clinical XAI diagnostics, risk triage queues, and sign-off records are strictly protected behind Staff Authentication.
           </p>
         </div>
+
+        <details className="max-w-2xl rounded-xl border border-[#243A31] bg-[#101B17]/90 px-4 py-3">
+          <summary className="cursor-pointer text-sm font-medium text-emerald-300">Backend connection</summary>
+          <form onSubmit={saveApiBase} className="mt-3 space-y-2">
+            <label htmlFor="mindcare-backend-url" className="block text-xs text-[#B7C9C0]">
+              Backend URL for this browser
+            </label>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                id="mindcare-backend-url"
+                type="url"
+                value={apiBase}
+                onChange={(event) => { setApiBase(event.target.value); setApiBaseNotice(null); }}
+                placeholder="https://your-backend.example.com"
+                className="min-w-0 flex-1 rounded-lg border border-[#243A31] bg-[#0B1410] px-3 py-2 text-sm text-[#F0F7F4]"
+              />
+              <button type="submit" className="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-600">
+                Save URL
+              </button>
+              <button
+                type="button"
+                onClick={() => { setFlaskApiBaseOverride(''); setApiBase(DEFAULT_FLASK_API_BASE); setApiBaseNotice('Using the default backend for this site.'); }}
+                className="rounded-lg border border-[#345044] px-3 py-2 text-sm text-[#D7E6DD] hover:bg-[#1A2D25]"
+              >
+                Reset
+              </button>
+            </div>
+            <p className="text-xs text-[#8FA69A]">A remote backend must use HTTPS. The URL is saved only in this browser.</p>
+            {apiBaseNotice && <p role="status" className="text-xs text-emerald-300">{apiBaseNotice}</p>}
+          </form>
+        </details>
 
         {redirectNotice && (
           <div className="rounded-xl border border-amber-500/45 bg-amber-950/35 px-4 py-3 text-xs text-amber-200 flex items-center gap-2">
@@ -277,11 +330,11 @@ export function CounsellorLogin({ notice, embedded = false, onBack, onAuthentica
     });
 
     try {
-      const response = await fetch('/api/v1/auth/counsellor-login', {
+      const response = await fetchFlask('/api/v1/auth/counsellor-login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: bodyPayload,
-      });
+      }, { fallbackOnNetworkError: false });
       const data = await readApiResponse(response);
       if (!response.ok) {
         setErrorMsg(data.error || 'Authentication failed. Check your staff email and passcode.');
